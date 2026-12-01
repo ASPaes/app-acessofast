@@ -2521,6 +2521,22 @@ export type Database = {
           needs_choice: boolean
         }[]
       }
+      buscar_clientes: {
+        Args: {
+          p_busca?: string
+          p_empresa?: string
+          p_limite?: number
+          p_so_ativos?: boolean
+        }
+        Returns: {
+          document: string
+          document_type: string
+          id: string
+          name: string
+          tenant_id: string
+          total: number
+        }[]
+      }
       cancel_pending_promo: {
         Args: { p_redemption_id: string }
         Returns: {
@@ -2665,6 +2681,31 @@ export type Database = {
           key_version: number
         }[]
       }
+      grupos_dispositivos: {
+        Args: {
+          p_busca?: string
+          p_empresa?: string
+          p_inativos?: boolean
+          p_limite?: number
+          p_marcadores?: string[]
+          p_offset?: number
+          p_so_desconhecidos?: boolean
+          p_so_favoritos?: boolean
+        }
+        Returns: {
+          atendimento: number
+          chave: string
+          dispositivos: number
+          documento: string
+          documento_tipo: string
+          offline: number
+          online: number
+          rotulo: string
+          sem_status: number
+          total: number
+          ultimo: string
+        }[]
+      }
       indicacoes_do_revendedor: {
         Args: { p_revendedor_id: string }
         Returns: {
@@ -2717,6 +2758,42 @@ export type Database = {
           slots_left: number
           slots_taken: number
           slots_total: number
+        }[]
+      }
+      listar_dispositivos: {
+        Args: {
+          p_busca?: string
+          p_empresa?: string
+          p_grupo?: string
+          p_inativos?: boolean
+          p_limite?: number
+          p_marcadores?: string[]
+          p_offset?: number
+          p_so_desconhecidos?: boolean
+          p_so_favoritos?: boolean
+        }
+        Returns: {
+          agent_version: string
+          alias: string
+          client_id: string
+          cliente_documento: string
+          cliente_documento_tipo: string
+          cliente_nome: string
+          cliente_telefone: string
+          created_at: string
+          device_group: string
+          empresa_nome: string
+          id: string
+          ignorar_presenca: boolean
+          is_active: boolean
+          last_online: string
+          observacoes: string
+          os: string
+          privado: boolean
+          rustdesk_id: string
+          status_presenca: string
+          tenant_id: string
+          total: number
         }[]
       }
       marcar_comissao_paga: {
@@ -3038,6 +3115,7 @@ export type Database = {
           version: string
         }[]
       }
+      resumo_dispositivos: { Args: { p_empresa?: string }; Returns: Json }
       revendedor_cadastrar: {
         Args: {
           p_aceite: boolean

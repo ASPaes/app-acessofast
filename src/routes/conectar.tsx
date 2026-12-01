@@ -51,14 +51,10 @@ import {
 } from "lucide-react";
 import { useState } from "react";
 import { MarcadorBadge, SeletorMarcadores, type DeviceMarker } from "@/components/marcadores";
-import {
-  filtrarIgnorandoPontuacao,
-  formatarDocumento,
-  normalizarDocumento,
-  normalizarTexto,
-} from "@/lib/clientes";
+import { formatarDocumento, normalizarDocumento, normalizarTexto } from "@/lib/clientes";
 import { tituloSemStatus, type StatusDispositivo } from "@/lib/presenca";
 import { useHorarioAcesso } from "@/hooks/use-horario-acesso";
+import { useBuscaClientes } from "@/hooks/use-busca-clientes";
 import { PAPEIS_ISENTOS_DO_HORARIO, textoForaDoHorario } from "@/lib/horario-acesso";
 
 // ---------------------------------------------------------------------------
@@ -552,23 +548,9 @@ function ConectarPage() {
     ((vinculo.data?.link == null && temporario === null && resolucao.data?.cliente == null) ||
       trocando);
 
-  const clientes = useQuery({
-    enabled: precisaEscolher,
-    queryKey: ["conectar_clientes"],
-    queryFn: async () => {
-      // Em páginas: a Delvale tem mais de 1000 clientes e a API corta em 1000.
-      const data = await buscarTodas((de, ate) =>
-        supabase
-          .from("clients")
-          .select("id, name, document, document_type, tenant_id")
-          .eq("is_active", true)
-          .order("name")
-          .order("id")
-          .range(de, ate),
-      );
-      return data as ClienteRow[];
-    },
-  });
+  // Busca no banco enquanto o técnico digita (useBuscaClientes): antes vinham
+  // todos os clientes ativos da empresa — 1.189 na Delvale — para filtrar aqui.
+  const clientes = useBuscaClientes({ termo: busca, soAtivos: true, habilitado: precisaEscolher });
 
   // O termo digitado pode ser nome OU CNPJ. Jogar um CNPJ no campo de nome faz
   // o tecnico apagar e redigitar — entao decidimos aqui em qual campo ele cai.
@@ -673,7 +655,7 @@ function ConectarPage() {
       setNovoNome("");
       setNovoDoc("");
       setNovoObs("");
-      await queryClient.invalidateQueries({ queryKey: ["conectar_clientes"] });
+      await queryClient.invalidateQueries({ queryKey: ["clients_lista"] });
       vincular.mutate(cliente);
     },
     onError: (e: unknown) => {
@@ -1021,7 +1003,8 @@ function ConectarPage() {
           </div>
         ) : (
           <>
-            <Command filter={filtrarIgnorandoPontuacao} className="rounded-md border">
+            {/* shouldFilter={false}: quem filtra é o banco (useBuscaClientes). */}
+            <Command shouldFilter={false} className="rounded-md border">
               <CommandInput
                 placeholder="Buscar por nome ou CNPJ…"
                 value={busca}
@@ -1049,10 +1032,10 @@ function ConectarPage() {
                       </Button>
                     </CommandEmpty>
                     <CommandGroup>
-                      {(clientes.data ?? []).map((c) => (
+                      {(clientes.data?.clientes ?? []).map((c) => (
                         <CommandItem
                           key={c.id}
-                          value={`${c.name} ${c.document ?? ""}`}
+                          value={c.id}
                           disabled={vincular.isPending}
                           onSelect={() => vincular.mutate(c)}
                         >
@@ -1066,6 +1049,12 @@ function ConectarPage() {
                           </span>
                         </CommandItem>
                       ))}
+                      {clientes.data && clientes.data.total > clientes.data.clientes.length && (
+                        <p className="px-2 py-1.5 text-xs text-muted-foreground">
+                          Mostrando {clientes.data.clientes.length} de {clientes.data.total}. Digite
+                          para achar os outros.
+                        </p>
+                      )}
                     </CommandGroup>
                   </>
                 )}

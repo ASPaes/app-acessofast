@@ -142,6 +142,10 @@ export function SeletorMarcadores({
     void queryClient.invalidateQueries({ queryKey: ["device_markers"] });
     void queryClient.invalidateQueries({ queryKey: ["device_marker_assignments"] });
     void queryClient.invalidateQueries({ queryKey: ["assignments", deviceId] });
+    // A lista de Dispositivos filtra por marcador no banco (listar_dispositivos):
+    // com o filtro ligado, a máquina que perdeu ou ganhou o marcador tem de sair ou
+    // entrar na página. Só refaz o que está na tela.
+    void queryClient.invalidateQueries({ queryKey: ["address_book"] });
   };
 
   const remover = useMutation({

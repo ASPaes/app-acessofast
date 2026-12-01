@@ -1,5 +1,12 @@
 import { createFileRoute, useNavigate } from "@tanstack/react-router";
-import { useQuery, useQueryClient, useMutation } from "@tanstack/react-query";
+import {
+  useQuery,
+  useQueryClient,
+  useMutation,
+  useInfiniteQuery,
+  keepPreviousData,
+  type QueryClient,
+} from "@tanstack/react-query";
 import { AnuncioSlot } from "@/components/anuncio-slot";
 import { supabase } from "@/integrations/supabase/client";
 import { mensagemContaBloqueada } from "@/lib/conta-bloqueada";
@@ -44,9 +51,9 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { toast } from "sonner";
-import { MonitorSmartphone, Search, Monitor, Smartphone, Plus, Copy, Check, Pencil, PowerOff, Power, MoreHorizontal, Star, List, LayoutGrid, KeyRound, FolderTree, ChevronRight, ChevronDown, Tag, X, Coins, Gift, CalendarDays, Activity, Settings2, Trash2, AlertTriangle, MessageCircle, Phone, Eye, EyeOff, Loader2, RefreshCw, CheckCircle2, Lock, LockOpen, StickyNote, Clock } from "lucide-react";
-import { useEffect, useMemo, useRef, useState } from "react";
-import { filtrarIgnorandoPontuacao, formatarTelefone } from "@/lib/clientes";
+import { MonitorSmartphone, Search, Monitor, Smartphone, Plus, Copy, Check, Pencil, PowerOff, Power, MoreHorizontal, Star, List, LayoutGrid, KeyRound, FolderTree, ChevronLeft, ChevronRight, ChevronDown, Tag, X, Coins, Gift, CalendarDays, Activity, Settings2, Trash2, AlertTriangle, MessageCircle, Phone, Eye, EyeOff, Loader2, RefreshCw, CheckCircle2, Lock, LockOpen, StickyNote, Clock } from "lucide-react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { formatarTelefone } from "@/lib/clientes";
 import { Switch } from "@/components/ui/switch";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Textarea } from "@/components/ui/textarea";
@@ -75,6 +82,7 @@ import {
 } from "@/components/ui/alert-dialog";
 import { tituloSemStatus, type StatusDispositivo } from "@/lib/presenca";
 import { useHorarioAcesso } from "@/hooks/use-horario-acesso";
+import { useBuscaClientes } from "@/hooks/use-busca-clientes";
 import { PAPEIS_ISENTOS_DO_HORARIO, textoForaDoHorario } from "@/lib/horario-acesso";
 import { COMANDO_ATUALIZAR_AGENTE } from "@/lib/download-agente";
 import { Otto, OttoVazio } from "@/components/otto/otto";
@@ -173,6 +181,199 @@ type AddressBookRow = {
   // única, e nenhuma tela recalcula presença a partir de last_online.
   status_presenca: StatusDispositivo;
 };
+
+// ---------------------------------------------------------------- lista no banco
+//
+// Desde 01/12/2026 a tela não baixa mais o cadastro inteiro: busca, filtros e
+// paginação rodam no banco (migration 20261201190000) e chega só a página que
+// aparece. Antes ela baixava tudo e filtrava aqui — e a API corta em 1000 linhas
+// sem avisar (um .limit(500) já tinha escondido 20 computadores do super_admin).
+
+const POR_PAGINA = 50;
+
+// Os filtros da tela no formato das funções do banco. p_empresa só estreita o
+// que a RLS já deixou ver; quem não é super_admin nunca o preenche.
+type FiltrosDispositivos = {
+  p_busca?: string;
+  p_empresa?: string;
+  p_inativos: boolean;
+  p_so_favoritos: boolean;
+  p_so_desconhecidos: boolean;
+  p_marcadores?: string[];
+};
+
+type PaginaDispositivos = { linhas: AddressBookRow[]; total: number };
+
+// Números do topo e a régua de versão "em dia" (public.resumo_dispositivos).
+type ResumoDispositivos = {
+  cadastrados: number;
+  online: number;
+  atendimento: number;
+  offline: number;
+  sem_status: number;
+  desconhecidos: number;
+  versao_windows: string | null;
+  versao_android: string | null;
+};
+
+// Uma linha da visão agrupada (public.grupos_dispositivos).
+type GrupoDispositivos = {
+  chave: string;
+  rotulo: string;
+  dispositivos: number;
+  online: number;
+  atendimento: number;
+  offline: number;
+  sem_status: number;
+  ultimo: string | null;
+  documento: string | null;
+  documento_tipo: string | null;
+  total: number;
+};
+
+async function buscarPaginaDispositivos(
+  filtros: FiltrosDispositivos,
+  offset: number,
+  grupo?: string,
+): Promise<PaginaDispositivos> {
+  const { data, error } = await supabase.rpc("listar_dispositivos", {
+    ...filtros,
+    p_grupo: grupo,
+    p_limite: POR_PAGINA,
+    p_offset: offset,
+  });
+  if (error) throw error;
+  // O cast vem da mesma limitação de sempre: o gerador de tipos não sabe que
+  // id/rustdesk_id/created_at/is_active são não-nulos, nem que status_presenca
+  // só assume os valores de StatusDispositivo (a view decide; ver presenca.ts).
+  const linhas = (data ?? []) as unknown as (AddressBookRow & { total: number })[];
+  return { linhas, total: Number(linhas[0]?.total ?? 0) };
+}
+
+// Procura uma máquina nas páginas que estão na tela agora (lista, grade ou um
+// grupo aberto). É o que o Conectar e o tempo real usam: antes a lista inteira
+// estava na memória; agora só o que aparece — que é justamente o que importa.
+function acharNaTela(qc: QueryClient, id: string): AddressBookRow | undefined {
+  // Só as consultas ATIVAS: páginas e filtros antigos continuam no cache por uns
+  // minutos e não estão na tela.
+  for (const [, valor] of qc.getQueriesData<unknown>({ queryKey: ["address_book"], type: "active" })) {
+    const v = valor as { linhas?: AddressBookRow[]; pages?: PaginaDispositivos[] } | undefined;
+    const paginas = v?.pages ?? (v?.linhas ? [{ linhas: v.linhas, total: 0 }] : []);
+    for (const p of paginas) {
+      const d = p.linhas.find((x) => x.id === id);
+      if (d) return d;
+    }
+  }
+  return undefined;
+}
+
+function Paginacao({
+  pagina,
+  total,
+  rotulo,
+  onMudar,
+}: {
+  pagina: number;
+  total: number;
+  rotulo: string;
+  onMudar: (pagina: number) => void;
+}) {
+  if (total <= POR_PAGINA) return null;
+  const ultima = Math.ceil(total / POR_PAGINA) - 1;
+  const de = pagina * POR_PAGINA + 1;
+  const ate = Math.min(total, (pagina + 1) * POR_PAGINA);
+  return (
+    <div className="mt-4 flex items-center justify-between gap-3 text-sm text-muted-foreground">
+      <span className="tabular-nums">
+        {de}–{ate} de {total} {rotulo}
+      </span>
+      <div className="flex items-center gap-2">
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          disabled={pagina <= 0}
+          onClick={() => onMudar(pagina - 1)}
+        >
+          <ChevronLeft className="mr-1 h-4 w-4" />
+          Anterior
+        </Button>
+        <span className="tabular-nums">
+          {pagina + 1} / {ultima + 1}
+        </span>
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          disabled={pagina >= ultima}
+          onClick={() => onMudar(pagina + 1)}
+        >
+          Próxima
+          <ChevronRight className="ml-1 h-4 w-4" />
+        </Button>
+      </div>
+    </div>
+  );
+}
+
+// Computadores de um grupo aberto na visão agrupada, de 50 em 50: o "Sem grupo"
+// do super_admin passa de 200 máquinas, e abrir o grupo não pode voltar a ser
+// "baixar tudo".
+function DispositivosDoGrupo({
+  chave,
+  filtros,
+  colunas,
+  renderLinha,
+}: {
+  chave: string;
+  filtros: FiltrosDispositivos;
+  colunas: number;
+  renderLinha: (d: AddressBookRow) => ReactNode;
+}) {
+  const grupo = useInfiniteQuery({
+    queryKey: ["address_book", "grupo", chave, filtros],
+    initialPageParam: 0,
+    refetchInterval: 30_000,
+    queryFn: ({ pageParam }) => buscarPaginaDispositivos(filtros, pageParam, chave),
+    getNextPageParam: (ultima, todas) => {
+      const carregadas = todas.reduce((s, p) => s + p.linhas.length, 0);
+      return carregadas < ultima.total ? carregadas : undefined;
+    },
+  });
+  if (grupo.isLoading) {
+    return (
+      <TableRow>
+        <TableCell colSpan={colunas}>
+          <Skeleton className="h-4 w-48" />
+        </TableCell>
+      </TableRow>
+    );
+  }
+  const linhas = grupo.data?.pages.flatMap((p) => p.linhas) ?? [];
+  const total = grupo.data?.pages[0]?.total ?? 0;
+  return (
+    <>
+      {linhas.map((d) => renderLinha(d))}
+      {grupo.hasNextPage && (
+        <TableRow>
+          <TableCell colSpan={colunas} className="text-center">
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              disabled={grupo.isFetchingNextPage}
+              onClick={() => grupo.fetchNextPage()}
+            >
+              {grupo.isFetchingNextPage
+                ? "Carregando…"
+                : `Mostrar mais (${linhas.length} de ${total})`}
+            </Button>
+          </TableCell>
+        </TableRow>
+      )}
+    </>
+  );
+}
 
 function formatarDocumento(
   document: string | null | undefined,
@@ -302,6 +503,13 @@ export const Route = createFileRoute("/_authenticated/dispositivos")({
 
 function DispositivosPage() {
   const [q, setQ] = useState("");
+  // A busca vai ao banco: espera a pessoa parar de digitar (300 ms) em vez de
+  // mandar uma consulta por tecla.
+  const [buscaAplicada, setBuscaAplicada] = useState("");
+  useEffect(() => {
+    const t = setTimeout(() => setBuscaAplicada(q), 300);
+    return () => clearTimeout(t);
+  }, [q]);
   const [tenantFilter, setTenantFilter] = useState<string>("all");
   const [showInativos, setShowInativos] = useState(false);
   const [soFavoritos, setSoFavoritos] = useState(false);
@@ -546,7 +754,7 @@ function DispositivosPage() {
   };
 
   const handleConectar = (deviceId: string) => {
-    const d = (data ?? []).find((x) => x.id === deviceId);
+    const d = acharNaTela(queryClient, deviceId);
     // So Windows: o comando do aviso e PowerShell. O celular se atualiza pelo
     // proprio app (Play Store / APK), e um Android sem versao e APK antigo de
     // teste — mostrar um comando de PowerShell para ele so confundiria.
@@ -653,67 +861,94 @@ function DispositivosPage() {
     },
   });
 
-  const { data, isLoading } = useQuery({
-    queryKey: ["address_book"],
-    queryFn: async () => {
-      const { data: userData } = await supabase.auth.getUser();
-      const uid = userData.user?.id;
-      if (!uid) throw new Error("Sessao invalida");
+  // Busca, filtros e paginação rodam no banco (ver buscarPaginaDispositivos e a
+  // migration 20261201190000): a tela recebe só a página que mostra. A RLS
+  // recorta pela empresa de quem pede; o filtro de empresa é só do super_admin.
+  //
+  // As três consultas abaixo moram sob a chave "address_book": todo
+  // invalidateQueries({ queryKey: ["address_book"] }) desta tela (salvar, inativar,
+  // tempo real) refaz a página, os grupos e os números do topo de uma vez.
+  //
+  // refetchInterval: online/offline e o fim de "atendimento" de sessão que parou
+  // de dar sinal sem fechar não geram evento que a tela escute — chegam por aqui.
+  // 30 s sobra para a cadência do agente (3 min) e para a janela de 90 s do
+  // atendimento. Aba escondida não pergunta.
+  const filtros = useMemo<FiltrosDispositivos>(
+    () => ({
+      p_busca: buscaAplicada.trim() || undefined,
+      p_empresa: isSuper && tenantFilter !== "all" ? tenantFilter : undefined,
+      p_inativos: showInativos,
+      p_so_favoritos: soFavoritos,
+      p_so_desconhecidos: isSuper && soDesconhecidos,
+      p_marcadores: markerFilter.size > 0 ? Array.from(markerFilter) : undefined,
+    }),
+    [buscaAplicada, isSuper, tenantFilter, showInativos, soFavoritos, soDesconhecidos, markerFilter],
+  );
 
-      const { data: profile, error: pErr } = await supabase
-        .from("profiles")
-        .select("role, tenant_id")
-        .eq("id", uid)
-        .single();
-      if (pErr) throw pErr;
+  // A página escolhida vale para os filtros e a visão em que foi escolhida: mudou
+  // um deles, volta para a primeira — já neste render, sem pedir ao banco a página
+  // 3 do filtro novo antes de voltar.
+  const chaveFiltros = JSON.stringify([filtros, viewMode]);
+  const [paginaEscolhida, setPaginaEscolhida] = useState({ chave: chaveFiltros, pagina: 0 });
+  const pagina = paginaEscolhida.chave === chaveFiltros ? paginaEscolhida.pagina : 0;
+  const setPagina = (p: number) => setPaginaEscolhida({ chave: chaveFiltros, pagina: p });
 
-      if (profile.role !== "super_admin" && !profile.tenant_id) {
-        throw new Error("Perfil sem empresa vinculada");
-      }
-
-      // Lista inteira, em páginas (ver buscarTodas). Até 01/12/2026 era um
-      // .limit(500) único: o super_admin vê todas as empresas, o cadastro
-      // passou de 500 e os computadores MAIS ANTIGOS sumiram da lista (busca e
-      // filtros são feitos aqui no navegador, então também não os achavam).
-      // A ordem leva o id junto para a paginação não pular nem repetir linha
-      // com created_at igual.
-      const data = await buscarTodas((de, ate) => {
-        let query = supabase
-          // A VIEW, não a tabela: status_presenca já vem decidido, e com ele vão
-          // embora a consulta de "quem está online", a de sessões ativas e a
-          // regra copiada no JSX. Ver migration 20260918120000.
-          //
-          // `observacoes` só chega aqui porque a view passou a expô-la
-          // (migration 20260922130000): a view lista coluna por coluna, então
-          // coluna nova do address_book que o painel precise LER tem de entrar
-          // nela — a escrita continua indo direto na tabela.
-          .from("v_dispositivo_status")
-          .select("id, rustdesk_id, alias, device_group, os, last_online, agent_version, created_at, tenant_id, is_active, ignorar_presenca, privado, observacoes, client_id, cliente_nome, cliente_documento, cliente_documento_tipo, cliente_telefone, empresa_nome, status_presenca")
-          .order("created_at", { ascending: false })
-          .order("id", { ascending: true })
-          .range(de, ate);
-
-        if (profile.role !== "super_admin") {
-          query = query.eq("tenant_id", profile.tenant_id as string);
-        }
-        return query;
-      });
-      // O cast existe por uma limitação do PostgREST, não por descuido: ele não
-      // consegue provar NOT NULL através de uma view, então tipa TODA coluna
-      // como anulável — inclusive `id`, que vem da chave primária. As colunas
-      // que este tipo declara não-nulas são não-nulas no address_book, e a view
-      // só faz LEFT JOIN em clients/tenants (cujos campos já são anuláveis aqui).
-      // Um cast documentado num lugar é melhor que checagem de null em 40.
-      return data as unknown as AddressBookRow[];
-    },
-    // Online/offline e o fim de "atendimento" de sessão que parou de dar sinal
-    // sem fechar não geram evento nenhum que a tela escute: chegam por aqui.
-    // Antes não havia intervalo — a lista acabava se atualizando por tabela,
-    // porque recarregava a cada sinal de vida de qualquer sessão (ver o
-    // tempo real mais abaixo). 30 s sobra para a cadência do agente (3 min) e
-    // para a janela de 90 s do atendimento. Aba escondida não pergunta.
+  const lista = useQuery({
+    queryKey: ["address_book", "lista", filtros, pagina],
+    enabled: viewMode !== "grouped",
+    // Ao trocar de página, a anterior fica na tela até a nova chegar (sem piscar
+    // o esqueleto a cada clique).
+    placeholderData: keepPreviousData,
     refetchInterval: 30_000,
+    queryFn: () => buscarPaginaDispositivos(filtros, pagina * POR_PAGINA),
   });
+
+  const gruposConsulta = useQuery({
+    queryKey: ["address_book", "grupos", filtros, pagina],
+    enabled: viewMode === "grouped",
+    placeholderData: keepPreviousData,
+    refetchInterval: 30_000,
+    queryFn: async () => {
+      const { data, error } = await supabase.rpc("grupos_dispositivos", {
+        ...filtros,
+        p_limite: POR_PAGINA,
+        p_offset: pagina * POR_PAGINA,
+      });
+      if (error) throw error;
+      const grupos = (data ?? []) as unknown as GrupoDispositivos[];
+      return { grupos, total: Number(grupos[0]?.total ?? 0) };
+    },
+  });
+
+  const resumoConsulta = useQuery({
+    queryKey: ["address_book", "resumo", filtros.p_empresa ?? null],
+    refetchInterval: 30_000,
+    queryFn: async () => {
+      const { data, error } = await supabase.rpc(
+        "resumo_dispositivos",
+        filtros.p_empresa ? { p_empresa: filtros.p_empresa } : {},
+      );
+      if (error) throw error;
+      return data as unknown as ResumoDispositivos;
+    },
+  });
+  const resumo = resumoConsulta.data;
+
+  // A página encolheu por baixo da tela (inativaram a última máquina dela, por
+  // exemplo): volta uma página em vez de mostrar "nenhum encontrado".
+  const paginaAtual = viewMode === "grouped" ? gruposConsulta.data : lista.data;
+  useEffect(() => {
+    if (!paginaAtual || pagina === 0) return;
+    const vazia = "grupos" in paginaAtual ? paginaAtual.grupos.length === 0 : paginaAtual.linhas.length === 0;
+    if (vazia) setPaginaEscolhida({ chave: chaveFiltros, pagina: Math.max(0, pagina - 1) });
+  }, [paginaAtual, pagina, chaveFiltros]);
+
+  const filtered = lista.data?.linhas ?? [];
+  const totalEncontrado = viewMode === "grouped" ? (gruposConsulta.data?.total ?? 0) : (lista.data?.total ?? 0);
+  const isLoading = viewMode === "grouped" ? gruposConsulta.isLoading : lista.isLoading;
+  // Vazio "nenhum cadastrado" x "nenhum encontrado": enquanto o resumo não chega,
+  // fica o segundo (não afirma que a empresa não tem computador).
+  const cadastrados = resumo?.cadastrados ?? -1;
 
   // A consulta de sessões ativas saiu daqui: a view já responde "atendimento"
   // no status_presenca, com a mesma janela de 90s — que agora mora em
@@ -856,71 +1091,25 @@ function DispositivosPage() {
     return contagem;
   }, [markersByDevice]);
 
-  const filtered = useMemo(() => {
-    if (!data) return [];
-    const t = q.trim().toLowerCase();
-    return data.filter((d) => {
-      if (!showInativos && d.is_active === false) return false;
-      if (soFavoritos && !favoritos?.has(d.id)) return false;
-      if (isSuper && soDesconhecidos && d.agent_version) return false;
-      if (isSuper && tenantFilter !== "all" && d.tenant_id !== tenantFilter) return false;
-      if (markerFilter.size > 0) {
-        const assigned = markersByDevice?.get(d.id) ?? [];
-        const hasAny = assigned.some((mid) => markerFilter.has(mid));
-        if (!hasAny) return false;
-      }
-      if (t) {
-        const digits = t.replace(/\D/g, "");
-        // O ID casa pelos DIGITOS, nao pelo texto cru. A tela mostra o id
-        // agrupado ("307 871 329"), entao quem copia o que ve digita com
-        // espacos — e rustdesk_id e gravado sem eles. Comparando cru,
-        // "307871329".includes("307 871 329") da falso e a lista volta vazia
-        // com o dispositivo bem ali. A tela ensinava a digitar errado.
-        const match =
-          (digits.length > 0 && d.rustdesk_id.includes(digits)) ||
-          d.rustdesk_id.toLowerCase().includes(t) ||
-          (d.alias ?? "").toLowerCase().includes(t) ||
-          (d.device_group ?? "").toLowerCase().includes(t) ||
-          (d.cliente_nome ?? "").toLowerCase().includes(t) ||
-          (digits.length > 0 && (d.cliente_documento ?? "").includes(digits));
-        if (!match) return false;
-      }
-      return true;
-    });
-  }, [data, q, showInativos, isSuper, tenantFilter, soFavoritos, soDesconhecidos, favoritos, markerFilter, markersByDevice]);
+  // A busca e os filtros (favoritos, marcadores, empresa, inativos, agente
+  // desconhecido) agora são aplicados no banco: ver private.dispositivos_filtrados.
+  // A busca continua casando o ID pelos DÍGITOS ("307 871 329" acha 307871329) e
+  // passou a ignorar acento e pontuação, como a busca de cliente.
 
-  const escopoContagem = useMemo(() => {
-    const base = data ?? [];
-    return isSuper && tenantFilter !== "all"
-      ? base.filter((d) => d.tenant_id === tenantFilter)
-      : base;
-  }, [data, isSuper, tenantFilter]);
+  // Contagem por status_presenca, feita no banco (resumo_dispositivos), no escopo
+  // do filtro de empresa. "sem status" tem número próprio: somadas dentro de
+  // "offline", o chip dizia ~92 offline enquanto a lista mostrava 11 offline e 81
+  // sem status. Inativo é cadastro, não presença: não entra em nenhum.
+  const contagem = {
+    online: resumo?.online ?? 0,
+    offline: resumo?.offline ?? 0,
+    atendimento: resumo?.atendimento ?? 0,
+    semStatus: resumo?.sem_status ?? 0,
+  };
 
-  // Contagem por status_presenca, e não por conjuntos vindos de outras
-  // consultas. "sem status" ganha número próprio: elas estavam sendo somadas
-  // dentro de "offline", então o chip dizia ~92 offline enquanto a lista
-  // mostrava 11 offline e 81 sem status.
-  const contagem = useMemo(() => {
-    let online = 0, offline = 0, atendimento = 0, semStatus = 0;
-    for (const d of escopoContagem) {
-      switch (d.status_presenca) {
-        case "inativo": break; // inativo é cadastro, não presença: não entra
-        case "atendimento": atendimento++; break;
-        case "online": online++; break;
-        case "sem_status": semStatus++; break;
-        default: offline++;
-      }
-    }
-    return { online, offline, atendimento, semStatus };
-  }, [escopoContagem]);
-
-  // TEMPORARIO (bootstrap da frota): quantas maquinas ainda nao reportam versao.
-  // Conta no escopo do filtro de empresa, como os outros contadores, para o numero
-  // do rotulo bater com o que a lista mostra ao ligar o filtro.
-  const desconhecidos = useMemo(
-    () => escopoContagem.filter((d) => d.is_active !== false && !d.agent_version && !emInstalacao(d)).length,
-    [escopoContagem],
-  );
+  // TEMPORARIO (bootstrap da frota): quantas maquinas ainda nao reportam versao,
+  // fora as recem-cadastradas (ainda instalando). Mesmo escopo dos contadores.
+  const desconhecidos = resumo?.desconhecidos ?? 0;
 
   const toggleAtivoMutation = useMutation({
     mutationFn: async (vars: { id: string; ativar: boolean }) => {
@@ -990,7 +1179,11 @@ function DispositivosPage() {
         if (error) throw error;
       }
     },
-    onSuccess: () => queryClient.invalidateQueries({ queryKey: ["favoritos"] }),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ["favoritos"] });
+      // "Só favoritos" filtra no banco: a máquina desmarcada tem de sair da página.
+      if (soFavoritos) void queryClient.invalidateQueries({ queryKey: ["address_book"] });
+    },
     onError: (err: Error) => toast.error(err.message),
   });
 
@@ -1043,24 +1236,56 @@ function DispositivosPage() {
   //     fora da lista) não recarrega. Ficou de fora algo? O refetchInterval da
   //     consulta acerta em até 30 s.
   // E eventos em sequência viram UMA recarga, 2 s depois do primeiro.
+  //
+  // Com a lista paginada (passo 2, mesmo dia), "a lista" é a página na tela e os
+  // grupos abertos (acharNaTela). Os números do topo e os contadores dos grupos
+  // contam máquinas que não estão na página, então têm regra própria: recarregam
+  // (só eles, sem refazer a página) uma vez quando uma sessão aparece em
+  // atendimento — o 1º evento dela com sinal de vida — e uma vez quando termina.
   useEffect(() => {
+    type Sessao = {
+      id?: string;
+      address_book_id?: string | null;
+      status?: string;
+      last_heartbeat_at?: string | null;
+    };
+    // Sessões que este painel já contou como "em atendimento".
+    const sessoesContadas = new Set<string>();
     let recargaMarcada: ReturnType<typeof setTimeout> | null = null;
-    const recarregarLista = () => {
+    let recarregarPagina = false;
+    const marcarRecarga = (pagina: boolean) => {
+      recarregarPagina ||= pagina;
       if (recargaMarcada) return;
       recargaMarcada = setTimeout(() => {
         recargaMarcada = null;
-        queryClient.invalidateQueries({ queryKey: ["address_book"] });
+        if (recarregarPagina) {
+          queryClient.invalidateQueries({ queryKey: ["address_book"] });
+        } else {
+          queryClient.invalidateQueries({ queryKey: ["address_book", "resumo"] });
+          queryClient.invalidateQueries({ queryKey: ["address_book", "grupos"] });
+        }
+        recarregarPagina = false;
       }, 2000);
     };
-    const mudaOQueAListaMostra = (sessao: { address_book_id?: string | null; status?: string }) => {
+    const mudaOQueATelaMostra = (sessao: Sessao) => {
       if (!sessao.address_book_id) return false;
-      const linha = queryClient
-        .getQueryData<AddressBookRow[]>(["address_book"])
-        ?.find((d) => d.id === sessao.address_book_id);
+      const linha = acharNaTela(queryClient, sessao.address_book_id);
       if (!linha || linha.status_presenca === "inativo") return false;
       const mostraAtendimento = linha.status_presenca === "atendimento";
       if (sessao.status === "active") return !mostraAtendimento;
       if (sessao.status === "ended") return mostraAtendimento;
+      return false;
+    };
+    const mudaOsNumeros = (sessao: Sessao) => {
+      if (!sessao.id) return false;
+      if (sessao.status === "active" && sessao.last_heartbeat_at && !sessoesContadas.has(sessao.id)) {
+        sessoesContadas.add(sessao.id);
+        return true;
+      }
+      if (sessao.status === "ended") {
+        sessoesContadas.delete(sessao.id);
+        return true;
+      }
       return false;
     };
 
@@ -1071,8 +1296,10 @@ function DispositivosPage() {
         { event: "*", schema: "public", table: "connection_logs" },
         (payload) => {
           // payload.new vem vazio ({}) no DELETE.
-          const sessao = payload.new as { address_book_id?: string | null; status?: string };
-          if (mudaOQueAListaMostra(sessao)) recarregarLista();
+          const sessao = payload.new as Sessao;
+          const pagina = mudaOQueATelaMostra(sessao);
+          const numeros = mudaOsNumeros(sessao);
+          if (pagina || numeros) marcarRecarga(pagina);
         },
       )
       .on(
@@ -1100,17 +1327,16 @@ function DispositivosPage() {
   // buildados por workflows e cadencias diferentes. Comparados no mesmo balde, o
   // Android (rebuildado bem menos) apareceria eternamente atrasado — alarme falso
   // que treinaria o operador a ignorar a coluna.
+  //
+  // Calculada no banco (resumo_dispositivos), sobre tudo o que a pessoa vê e não
+  // só a página na tela: com a lista paginada, "o mais novo desta página" faria a
+  // régua mudar ao trocar de página.
   const versoesMaisNovas = useMemo(() => {
     const max = new Map<string, string>();
-    for (const d of data ?? []) {
-      const dt = dataDaVersao(d.agent_version);
-      if (!dt) continue;
-      const p = plataformaDe(d.os);
-      const atual = max.get(p);
-      if (!atual || dt > atual) max.set(p, dt);
-    }
+    if (resumo?.versao_windows) max.set("windows", resumo.versao_windows);
+    if (resumo?.versao_android) max.set("android", resumo.versao_android);
     return max;
-  }, [data]);
+  }, [resumo?.versao_windows, resumo?.versao_android]);
 
   // Versao do agente de um device. Mostra so a data do build (o rotulo completo,
   // com sha, fica no title) e pinta de warning quem esta atras da sua plataforma.
@@ -1468,43 +1694,25 @@ function DispositivosPage() {
     );
   };
 
-  const grupos = useMemo(() => {
-    const map = new Map<string, { label: string; devices: AddressBookRow[] }>();
-    for (const d of filtered) {
-      const raw = d.device_group?.trim();
-      const key = raw && raw.length > 0 ? raw : "__sem_grupo__";
-      const label = raw && raw.length > 0 ? raw : "Sem grupo";
-      if (!map.has(key)) map.set(key, { label, devices: [] });
-      map.get(key)!.devices.push(d);
-    }
-    const arr = Array.from(map.entries()).map(([key, v]) => {
-      let online = 0, atendimento = 0, offline = 0, semStatus = 0;
-      let ultimo: string | null = null;
-      let document: string | null = null;
-      let document_type: string | null = null;
-      for (const d of v.devices) {
-        switch (d.status_presenca) {
-          case "inativo": break; // inativos não contam nos indicadores
-          case "atendimento": atendimento++; break;
-          case "online": online++; break;
-          case "sem_status": semStatus++; break;
-          default: offline++;
-        }
-        if (d.last_online && (!ultimo || d.last_online > ultimo)) ultimo = d.last_online;
-        if (!document && d.cliente_documento) {
-          document = d.cliente_documento;
-          document_type = d.cliente_documento_tipo ?? null;
-        }
-      }
-      return { key, label: v.label, devices: v.devices, total: v.devices.length, online, atendimento, offline, semStatus, ultimo, document, document_type };
-    });
-    arr.sort((a, b) => {
-      if (a.key === "__sem_grupo__") return 1;
-      if (b.key === "__sem_grupo__") return -1;
-      return a.label.localeCompare(b.label, "pt-BR");
-    });
-    return arr;
-  }, [filtered]);
+  // Visão agrupada: os grupos (com os contadores) vêm prontos do banco, uma página
+  // de 50 por vez, em ordem alfabética pt-BR e "Sem grupo" por último. Os
+  // computadores de um grupo só são buscados quando ele é aberto
+  // (DispositivosDoGrupo). Inativos não contam nos indicadores.
+  const grupos = useMemo(
+    () =>
+      (gruposConsulta.data?.grupos ?? []).map((g) => ({
+        key: g.chave,
+        label: g.rotulo,
+        total: Number(g.dispositivos),
+        online: Number(g.online),
+        atendimento: Number(g.atendimento),
+        offline: Number(g.offline),
+        ultimo: g.ultimo,
+        document: g.documento,
+        document_type: g.documento_tipo,
+      })),
+    [gruposConsulta.data],
+  );
 
   return (
     <div className="p-6 space-y-6">
@@ -1821,7 +2029,11 @@ function DispositivosPage() {
             Address book
           </CardTitle>
           <CardDescription>
-            {data ? `${data.length} dispositivo(s)` : "Carregando…"}
+            {isLoading
+              ? "Carregando…"
+              : viewMode === "grouped"
+                ? `${totalEncontrado} grupo(s)`
+                : `${totalEncontrado} dispositivo(s)`}
           </CardDescription>
         </CardHeader>
         <CardContent>
@@ -1854,7 +2066,7 @@ function DispositivosPage() {
                 {!isLoading && filtered.length === 0 && (
                   <TableRow>
                     <TableCell colSpan={colCount}>
-                      <DispositivosVazio cadastrados={data?.length ?? 0} podeAdicionar={podeAdicionar} />
+                      <DispositivosVazio cadastrados={cadastrados} podeAdicionar={podeAdicionar} />
                     </TableCell>
                   </TableRow>
                 )}
@@ -1871,7 +2083,7 @@ function DispositivosPage() {
               ))}
             </div>
           ) : filtered.length === 0 ? (
-            <DispositivosVazio cadastrados={data?.length ?? 0} podeAdicionar={podeAdicionar} />
+            <DispositivosVazio cadastrados={cadastrados} podeAdicionar={podeAdicionar} />
           ) : (
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
               {filtered.map((d) => {
@@ -2096,8 +2308,8 @@ function DispositivosPage() {
                   <Skeleton key={i} className="h-56 w-full rounded-lg" />
                 ))}
               </div>
-            ) : filtered.length === 0 ? (
-              <DispositivosVazio cadastrados={data?.length ?? 0} podeAdicionar={podeAdicionar} />
+            ) : grupos.length === 0 ? (
+              <DispositivosVazio cadastrados={cadastrados} podeAdicionar={podeAdicionar} />
             ) : (
               <div className="space-y-3">
                 {grupos.map((g) => {
@@ -2146,7 +2358,12 @@ function DispositivosPage() {
                         <div className="border-t border-border/60">
                           <Table>
                             <TableBody>
-                              {g.devices.map((d) => renderDeviceRow(d, false))}
+                              <DispositivosDoGrupo
+                                chave={g.key}
+                                filtros={filtros}
+                                colunas={colCount}
+                                renderLinha={(d) => renderDeviceRow(d, false)}
+                              />
                             </TableBody>
                           </Table>
                         </div>
@@ -2156,6 +2373,14 @@ function DispositivosPage() {
                 })}
               </div>
             )
+          )}
+          {!isLoading && (
+            <Paginacao
+              pagina={pagina}
+              total={totalEncontrado}
+              rotulo={viewMode === "grouped" ? "grupos" : "dispositivos"}
+              onMudar={setPagina}
+            />
           )}
         </CardContent>
       </Card>
@@ -2224,7 +2449,7 @@ function DispositivosPage() {
           </DialogHeader>
           {connectData && (
             <div className="space-y-3">
-              {isMobileOs(data?.find((x) => x.id === connectData.deviceId)?.os) && (
+              {isMobileOs(acharNaTela(queryClient, connectData.deviceId)?.os) && (
                 <div className="rounded-md border border-warning/40 bg-warning/10 p-3 text-xs">
                   <span className="font-medium text-warning">Dispositivo móvel.</span>{" "}
                   <span className="text-muted-foreground">
@@ -3085,27 +3310,13 @@ function AdicionarDispositivoDialog({
     },
   });
 
-  const { data: clientes } = useQuery({
-    queryKey: ["clients_lista", effectiveTenant],
-    enabled: !!effectiveTenant,
-    queryFn: async () => {
-      // Em páginas: a Delvale tem mais de 1000 clientes e a API corta em 1000.
-      const data = await buscarTodas((de, ate) =>
-        supabase
-          .from("clients")
-          .select("id, name, document, document_type")
-          .eq("tenant_id", effectiveTenant as string)
-          .order("name")
-          .order("id")
-          .range(de, ate),
-      );
-      return data as Array<{
-        id: string;
-        name: string;
-        document: string | null;
-        document_type: string | null;
-      }>;
-    },
+  // Escolha de cliente: busca no banco enquanto a pessoa digita (useBuscaClientes),
+  // e só com a caixa aberta.
+  const [buscaCliente, setBuscaCliente] = useState("");
+  const buscaClientes = useBuscaClientes({
+    empresa: effectiveTenant,
+    termo: buscaCliente,
+    habilitado: !!effectiveTenant && clienteOpen,
   });
 
   const { data: markersLista } = useQuery({
@@ -3121,8 +3332,6 @@ function AdicionarDispositivoDialog({
       return (data ?? []) as Array<{ id: string; label: string; color: string | null }>;
     },
   });
-
-  const clienteSelecionado = clientes?.find((c) => c.id === clienteId) ?? null;
 
   const criarMarcadorInline = async (label: string) => {
     const trimmed = label.trim();
@@ -3436,7 +3645,10 @@ function AdicionarDispositivoDialog({
             <Label>Cliente</Label>
             <Popover open={clienteOpen} onOpenChange={(v) => {
               setClienteOpen(v);
-              if (!v) setCriandoCliente(false);
+              if (!v) {
+                setCriandoCliente(false);
+                setBuscaCliente("");
+              }
             }}>
               <PopoverTrigger asChild>
                 <Button
@@ -3446,9 +3658,11 @@ function AdicionarDispositivoDialog({
                   disabled={!effectiveTenant}
                   className="w-full justify-between font-normal"
                 >
-                  <span className={clienteSelecionado ? "" : "text-muted-foreground"}>
-                    {clienteSelecionado
-                      ? clienteSelecionado.name
+                  {/* O nome vem do estado (gravado ao escolher ou criar): a busca
+                      só traz os 20 primeiros, e o escolhido pode não estar neles. */}
+                  <span className={clienteId ? "" : "text-muted-foreground"}>
+                    {clienteId
+                      ? clienteNome
                       : effectiveTenant
                         ? "Sem cliente — selecionar ou criar"
                         : "Selecione um tenant primeiro"}
@@ -3510,29 +3724,41 @@ function AdicionarDispositivoDialog({
                     </div>
                   </div>
                 ) : (
-                  <Command filter={filtrarIgnorandoPontuacao}>
-                    <CommandInput placeholder="Buscar por nome ou CNPJ/CPF…" />
+                  <Command shouldFilter={false}>
+                    {/* shouldFilter={false}: quem filtra é o banco (useBuscaClientes),
+                        que ignora acento e pontuação e acha pelo CNPJ/CPF. */}
+                    <CommandInput
+                      placeholder="Buscar por nome ou CNPJ/CPF…"
+                      value={buscaCliente}
+                      onValueChange={setBuscaCliente}
+                    />
                     <CommandList>
-                      <CommandEmpty>Nenhum cliente encontrado.</CommandEmpty>
                       <CommandGroup>
-                        <CommandItem
-                          value="__sem_cliente__"
-                          onSelect={() => {
-                            setClienteId("");
-                            setClienteNome("");
-                            setClienteOpen(false);
-                          }}
-                        >
-                          <span className="text-muted-foreground">Sem cliente</span>
-                          {clienteId === "" && <Check className="ml-auto h-4 w-4" />}
-                        </CommandItem>
-                        {(clientes ?? []).map((c) => (
+                        {!buscaCliente.trim() && (
+                          <CommandItem
+                            value="__sem_cliente__"
+                            onSelect={() => {
+                              setClienteId("");
+                              setClienteNome("");
+                              setClienteOpen(false);
+                            }}
+                          >
+                            <span className="text-muted-foreground">Sem cliente</span>
+                            {clienteId === "" && <Check className="ml-auto h-4 w-4" />}
+                          </CommandItem>
+                        )}
+                        {buscaClientes.isLoading && (
+                          <div className="px-2 py-3 text-sm text-muted-foreground">Buscando…</div>
+                        )}
+                        {buscaCliente.trim() !== "" && buscaClientes.data?.clientes.length === 0 && (
+                          <div className="px-2 py-3 text-sm text-muted-foreground">
+                            Nenhum cliente encontrado.
+                          </div>
+                        )}
+                        {(buscaClientes.data?.clientes ?? []).map((c) => (
                           <CommandItem
                             key={c.id}
-                            // O documento entra no value porque é ele que o
-                            // filtro do cmdk enxerga — sem isso não dá para
-                            // achar cliente por CNPJ.
-                            value={`${c.name} ${c.document ?? ""}`}
+                            value={c.id}
                             onSelect={() => {
                               setClienteId(c.id);
                               setClienteNome(c.name);
@@ -3548,6 +3774,13 @@ function AdicionarDispositivoDialog({
                             {c.id === clienteId && <Check className="ml-auto h-4 w-4" />}
                           </CommandItem>
                         ))}
+                        {buscaClientes.data &&
+                          buscaClientes.data.total > buscaClientes.data.clientes.length && (
+                            <div className="px-2 py-1.5 text-xs text-muted-foreground">
+                              Mostrando {buscaClientes.data.clientes.length} de{" "}
+                              {buscaClientes.data.total}. Digite para achar os outros.
+                            </div>
+                          )}
                       </CommandGroup>
                       <CommandGroup>
                         <CommandItem
@@ -3778,30 +4011,14 @@ function EditarDispositivoDialog({
 
   const tenantScope = device.tenant_id;
 
-  const { data: clientes } = useQuery({
-    queryKey: ["clients_lista", tenantScope],
-    enabled: !!tenantScope,
-    queryFn: async () => {
-      // Em páginas: a Delvale tem mais de 1000 clientes e a API corta em 1000.
-      const data = await buscarTodas((de, ate) =>
-        supabase
-          .from("clients")
-          .select("id, name, document, document_type")
-          .eq("tenant_id", tenantScope as string)
-          .order("name")
-          .order("id")
-          .range(de, ate),
-      );
-      return data as Array<{
-        id: string;
-        name: string;
-        document: string | null;
-        document_type: string | null;
-      }>;
-    },
+  // Escolha de cliente: busca no banco enquanto a pessoa digita (useBuscaClientes),
+  // e só com a caixa aberta.
+  const [buscaCliente, setBuscaCliente] = useState("");
+  const buscaClientes = useBuscaClientes({
+    empresa: tenantScope,
+    termo: buscaCliente,
+    habilitado: !!tenantScope && clienteOpen,
   });
-
-  const clienteSelecionado = clientes?.find((c) => c.id === clienteId) ?? null;
 
   const criarCliente = async () => {
     if (!tenantScope) {
@@ -3928,7 +4145,10 @@ function EditarDispositivoDialog({
             <Label>Cliente</Label>
             <Popover open={clienteOpen} onOpenChange={(v) => {
               setClienteOpen(v);
-              if (!v) setCriandoCliente(false);
+              if (!v) {
+                setCriandoCliente(false);
+                setBuscaCliente("");
+              }
             }}>
               <PopoverTrigger asChild>
                 <Button
@@ -3938,9 +4158,17 @@ function EditarDispositivoDialog({
                   disabled={!tenantScope}
                   className="w-full justify-between font-normal"
                 >
-                  <span className={clienteSelecionado ? "" : "text-muted-foreground"}>
-                    {clienteSelecionado
-                      ? clienteSelecionado.name
+                  {/* O nome vem do estado (gravado ao escolher ou criar): a busca
+                      só traz os 20 primeiros, e o escolhido pode não estar neles. */}
+                  <span
+                    className={
+                      (clienteId && clienteId === device.client_id && device.cliente_nome) || clienteNome
+                        ? ""
+                        : "text-muted-foreground"
+                    }
+                  >
+                    {clienteId && clienteId === device.client_id && device.cliente_nome
+                      ? device.cliente_nome
                       : clienteNome
                         ? clienteNome
                         : tenantScope
@@ -4004,29 +4232,41 @@ function EditarDispositivoDialog({
                     </div>
                   </div>
                 ) : (
-                  <Command filter={filtrarIgnorandoPontuacao}>
-                    <CommandInput placeholder="Buscar por nome ou CNPJ/CPF…" />
+                  <Command shouldFilter={false}>
+                    {/* shouldFilter={false}: quem filtra é o banco (useBuscaClientes),
+                        que ignora acento e pontuação e acha pelo CNPJ/CPF. */}
+                    <CommandInput
+                      placeholder="Buscar por nome ou CNPJ/CPF…"
+                      value={buscaCliente}
+                      onValueChange={setBuscaCliente}
+                    />
                     <CommandList>
-                      <CommandEmpty>Nenhum cliente encontrado.</CommandEmpty>
                       <CommandGroup>
-                        <CommandItem
-                          value="__sem_cliente__"
-                          onSelect={() => {
-                            setClienteId("");
-                            setClienteNome("");
-                            setClienteOpen(false);
-                          }}
-                        >
-                          <span className="text-muted-foreground">Sem cliente</span>
-                          {clienteId === "" && <Check className="ml-auto h-4 w-4" />}
-                        </CommandItem>
-                        {(clientes ?? []).map((c) => (
+                        {!buscaCliente.trim() && (
+                          <CommandItem
+                            value="__sem_cliente__"
+                            onSelect={() => {
+                              setClienteId("");
+                              setClienteNome("");
+                              setClienteOpen(false);
+                            }}
+                          >
+                            <span className="text-muted-foreground">Sem cliente</span>
+                            {clienteId === "" && <Check className="ml-auto h-4 w-4" />}
+                          </CommandItem>
+                        )}
+                        {buscaClientes.isLoading && (
+                          <div className="px-2 py-3 text-sm text-muted-foreground">Buscando…</div>
+                        )}
+                        {buscaCliente.trim() !== "" && buscaClientes.data?.clientes.length === 0 && (
+                          <div className="px-2 py-3 text-sm text-muted-foreground">
+                            Nenhum cliente encontrado.
+                          </div>
+                        )}
+                        {(buscaClientes.data?.clientes ?? []).map((c) => (
                           <CommandItem
                             key={c.id}
-                            // O documento entra no value porque é ele que o
-                            // filtro do cmdk enxerga — sem isso não dá para
-                            // achar cliente por CNPJ.
-                            value={`${c.name} ${c.document ?? ""}`}
+                            value={c.id}
                             onSelect={() => {
                               setClienteId(c.id);
                               setClienteNome(c.name);
@@ -4042,6 +4282,13 @@ function EditarDispositivoDialog({
                             {c.id === clienteId && <Check className="ml-auto h-4 w-4" />}
                           </CommandItem>
                         ))}
+                        {buscaClientes.data &&
+                          buscaClientes.data.total > buscaClientes.data.clientes.length && (
+                            <div className="px-2 py-1.5 text-xs text-muted-foreground">
+                              Mostrando {buscaClientes.data.clientes.length} de{" "}
+                              {buscaClientes.data.total}. Digite para achar os outros.
+                            </div>
+                          )}
                       </CommandGroup>
                       <CommandGroup>
                         <CommandItem
