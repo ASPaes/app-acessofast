@@ -3,6 +3,7 @@ import { useQuery, useQueryClient, useMutation } from "@tanstack/react-query";
 import { supabase } from "@/integrations/supabase/client";
 import { mensagemContaBloqueada } from "@/lib/conta-bloqueada";
 import { mensagemSemPedidoDeCadastro } from "@/lib/sem-pedido-de-cadastro";
+import { buscarTodas } from "@/lib/buscar-todas";
 import { FunctionsHttpError } from "@supabase/supabase-js";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -474,13 +475,17 @@ function ConectarPage() {
     enabled: modoTodas,
     queryKey: ["conectar_todas"],
     queryFn: async () => {
-      const { data, error } = await supabase
-        .from("v_dispositivo_status")
-        .select("id, rustdesk_id, alias, os, last_online, client_id, tenant_id, is_active, agent_version, ignorar_presenca, observacoes, status_presenca, cliente_nome")
-        .eq("is_active", true)
-        .order("alias");
-      if (error) throw error;
-      return (data ?? []) as unknown as (DeviceRow & { cliente_nome: string | null })[];
+      // Em páginas (ver buscarTodas): a API corta em 1000 linhas.
+      const data = await buscarTodas((de, ate) =>
+        supabase
+          .from("v_dispositivo_status")
+          .select("id, rustdesk_id, alias, os, last_online, client_id, tenant_id, is_active, agent_version, ignorar_presenca, observacoes, status_presenca, cliente_nome")
+          .eq("is_active", true)
+          .order("alias")
+          .order("id")
+          .range(de, ate),
+      );
+      return data as unknown as (DeviceRow & { cliente_nome: string | null })[];
     },
   });
 
@@ -508,12 +513,19 @@ function ConectarPage() {
     enabled: modoTodas || idsDasMaquinas.length > 0,
     queryKey: ["device_marker_assignments", "conectar", modoTodas ? "todas" : idsDasMaquinas.join(",")],
     queryFn: async () => {
-      let consulta = supabase.from("device_marker_assignments").select("device_id, marker_id");
-      if (!modoTodas) consulta = consulta.in("device_id", idsDasMaquinas);
-      const { data, error } = await consulta;
-      if (error) throw error;
+      // Em páginas: no modo "todas" são as ligações da empresa inteira.
+      const data = await buscarTodas((de, ate) => {
+        let consulta = supabase
+          .from("device_marker_assignments")
+          .select("device_id, marker_id")
+          .order("device_id")
+          .order("marker_id")
+          .range(de, ate);
+        if (!modoTodas) consulta = consulta.in("device_id", idsDasMaquinas);
+        return consulta;
+      });
       const mapa = new Map<string, Set<string>>();
-      for (const r of data ?? []) {
+      for (const r of data) {
         const conjunto = mapa.get(r.device_id) ?? new Set<string>();
         conjunto.add(r.marker_id);
         mapa.set(r.device_id, conjunto);
@@ -544,13 +556,17 @@ function ConectarPage() {
     enabled: precisaEscolher,
     queryKey: ["conectar_clientes"],
     queryFn: async () => {
-      const { data, error } = await supabase
-        .from("clients")
-        .select("id, name, document, document_type, tenant_id")
-        .eq("is_active", true)
-        .order("name");
-      if (error) throw error;
-      return (data ?? []) as ClienteRow[];
+      // Em páginas: a Delvale tem mais de 1000 clientes e a API corta em 1000.
+      const data = await buscarTodas((de, ate) =>
+        supabase
+          .from("clients")
+          .select("id, name, document, document_type, tenant_id")
+          .eq("is_active", true)
+          .order("name")
+          .order("id")
+          .range(de, ate),
+      );
+      return data as ClienteRow[];
     },
   });
 

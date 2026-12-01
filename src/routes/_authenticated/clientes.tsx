@@ -2,6 +2,7 @@ import { useMemo, useState } from "react";
 import { createFileRoute } from "@tanstack/react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { supabase } from "@/integrations/supabase/client";
+import { buscarTodas } from "@/lib/buscar-todas";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import {
   Table,
@@ -313,27 +314,31 @@ function ClientesPage() {
     queryKey: ["clientes-lista", effectiveTenant],
     enabled: !!effectiveTenant,
     queryFn: async () => {
+      // Em páginas (ver buscarTodas): a API corta em 1000 linhas, e a Delvale
+      // tem mais que isso — os clientes de "S" a "Z" sumiam desta tela.
       const colunas = "id, name, document, document_type, is_active, observacoes";
-      const comTelefone = await supabase
-        .from("clients")
-        .select(`${colunas}, phone`)
-        .eq("tenant_id", effectiveTenant)
-        .order("name");
-      if (!comTelefone.error) {
-        return { rows: (comTelefone.data ?? []) as ClientRow[], temTelefone: true };
+      const buscar = (selecao: string) =>
+        buscarTodas((de, ate) =>
+          supabase
+            .from("clients")
+            .select(selecao)
+            .eq("tenant_id", effectiveTenant)
+            .order("name")
+            .order("id")
+            .range(de, ate),
+        );
+      try {
+        const rows = await buscar(`${colunas}, phone`);
+        return { rows: rows as unknown as ClientRow[], temTelefone: true };
+      } catch (e) {
+        // 42703 = coluna inexistente. A migração 20260729120000 (clients.phone)
+        // ainda não foi aplicada neste banco: a tela segue listando os clientes
+        // normalmente, só sem o campo telefone, em vez de ficar vazia.
+        if ((e as { code?: string } | null)?.code !== "42703") throw e;
       }
-      // 42703 = coluna inexistente. A migração 20260729120000 (clients.phone)
-      // ainda não foi aplicada neste banco: a tela segue listando os clientes
-      // normalmente, só sem o campo telefone, em vez de ficar vazia.
-      if (comTelefone.error.code !== "42703") throw comTelefone.error;
-      const { data, error } = await supabase
-        .from("clients")
-        .select(colunas)
-        .eq("tenant_id", effectiveTenant)
-        .order("name");
-      if (error) throw error;
+      const rows = (await buscar(colunas)) as unknown as Omit<ClientRow, "phone">[];
       return {
-        rows: (data ?? []).map((c) => ({ ...c, phone: null })) as ClientRow[],
+        rows: rows.map((c) => ({ ...c, phone: null })) as ClientRow[],
         temTelefone: false,
       };
     },
@@ -371,13 +376,16 @@ function ClientesPage() {
     queryKey: ["clientes-device-counts", effectiveTenant],
     enabled: !!effectiveTenant,
     queryFn: async () => {
-      const { data, error } = await supabase
-        .from("address_book")
-        .select("client_id")
-        .eq("tenant_id", effectiveTenant);
-      if (error) throw error;
+      const data = await buscarTodas((de, ate) =>
+        supabase
+          .from("address_book")
+          .select("client_id")
+          .eq("tenant_id", effectiveTenant)
+          .order("id")
+          .range(de, ate),
+      );
       const map: Record<string, number> = {};
-      for (const row of data ?? []) {
+      for (const row of data) {
         const cid = (row as { client_id: string | null }).client_id;
         if (!cid) continue;
         map[cid] = (map[cid] ?? 0) + 1;

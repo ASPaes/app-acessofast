@@ -4,6 +4,7 @@ import { AnuncioSlot } from "@/components/anuncio-slot";
 import { supabase } from "@/integrations/supabase/client";
 import { mensagemContaBloqueada } from "@/lib/conta-bloqueada";
 import { mensagemSemPedidoDeCadastro } from "@/lib/sem-pedido-de-cadastro";
+import { buscarTodas } from "@/lib/buscar-todas";
 import { FunctionsHttpError } from "@supabase/supabase-js";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
@@ -666,35 +667,52 @@ function DispositivosPage() {
         .single();
       if (pErr) throw pErr;
 
-      let query = supabase
-        // A VIEW, não a tabela: status_presenca já vem decidido, e com ele vão
-        // embora a consulta de "quem está online", a de sessões ativas e a
-        // regra copiada no JSX. Ver migration 20260918120000.
-        //
-        // `observacoes` só chega aqui porque a view passou a expô-la
-        // (migration 20260922130000): a view lista coluna por coluna, então
-        // coluna nova do address_book que o painel precise LER tem de entrar
-        // nela — a escrita continua indo direto na tabela.
-        .from("v_dispositivo_status")
-        .select("id, rustdesk_id, alias, device_group, os, last_online, agent_version, created_at, tenant_id, is_active, ignorar_presenca, privado, observacoes, client_id, cliente_nome, cliente_documento, cliente_documento_tipo, cliente_telefone, empresa_nome, status_presenca")
-        .order("created_at", { ascending: false })
-        .limit(500);
-
-      if (profile.role !== "super_admin") {
-        if (!profile.tenant_id) throw new Error("Perfil sem empresa vinculada");
-        query = query.eq("tenant_id", profile.tenant_id);
+      if (profile.role !== "super_admin" && !profile.tenant_id) {
+        throw new Error("Perfil sem empresa vinculada");
       }
 
-      const { data, error } = await query;
-      if (error) throw error;
+      // Lista inteira, em páginas (ver buscarTodas). Até 01/12/2026 era um
+      // .limit(500) único: o super_admin vê todas as empresas, o cadastro
+      // passou de 500 e os computadores MAIS ANTIGOS sumiram da lista (busca e
+      // filtros são feitos aqui no navegador, então também não os achavam).
+      // A ordem leva o id junto para a paginação não pular nem repetir linha
+      // com created_at igual.
+      const data = await buscarTodas((de, ate) => {
+        let query = supabase
+          // A VIEW, não a tabela: status_presenca já vem decidido, e com ele vão
+          // embora a consulta de "quem está online", a de sessões ativas e a
+          // regra copiada no JSX. Ver migration 20260918120000.
+          //
+          // `observacoes` só chega aqui porque a view passou a expô-la
+          // (migration 20260922130000): a view lista coluna por coluna, então
+          // coluna nova do address_book que o painel precise LER tem de entrar
+          // nela — a escrita continua indo direto na tabela.
+          .from("v_dispositivo_status")
+          .select("id, rustdesk_id, alias, device_group, os, last_online, agent_version, created_at, tenant_id, is_active, ignorar_presenca, privado, observacoes, client_id, cliente_nome, cliente_documento, cliente_documento_tipo, cliente_telefone, empresa_nome, status_presenca")
+          .order("created_at", { ascending: false })
+          .order("id", { ascending: true })
+          .range(de, ate);
+
+        if (profile.role !== "super_admin") {
+          query = query.eq("tenant_id", profile.tenant_id as string);
+        }
+        return query;
+      });
       // O cast existe por uma limitação do PostgREST, não por descuido: ele não
       // consegue provar NOT NULL através de uma view, então tipa TODA coluna
       // como anulável — inclusive `id`, que vem da chave primária. As colunas
       // que este tipo declara não-nulas são não-nulas no address_book, e a view
       // só faz LEFT JOIN em clients/tenants (cujos campos já são anuláveis aqui).
       // Um cast documentado num lugar é melhor que checagem de null em 40.
-      return (data ?? []) as unknown as AddressBookRow[];
+      return data as unknown as AddressBookRow[];
     },
+    // Online/offline e o fim de "atendimento" de sessão que parou de dar sinal
+    // sem fechar não geram evento nenhum que a tela escute: chegam por aqui.
+    // Antes não havia intervalo — a lista acabava se atualizando por tabela,
+    // porque recarregava a cada sinal de vida de qualquer sessão (ver o
+    // tempo real mais abaixo). 30 s sobra para a cadência do agente (3 min) e
+    // para a janela de 90 s do atendimento. Aba escondida não pergunta.
+    refetchInterval: 30_000,
   });
 
   // A consulta de sessões ativas saiu daqui: a view já responde "atendimento"
@@ -806,12 +824,17 @@ function DispositivosPage() {
   const { data: markersByDevice } = useQuery({
     queryKey: ["device_marker_assignments"],
     queryFn: async () => {
-      const { data, error } = await supabase
-        .from("device_marker_assignments")
-        .select("device_id, marker_id");
-      if (error) throw error;
+      // Em páginas: para o super_admin são as ligações de todas as empresas.
+      const data = await buscarTodas((de, ate) =>
+        supabase
+          .from("device_marker_assignments")
+          .select("device_id, marker_id")
+          .order("device_id")
+          .order("marker_id")
+          .range(de, ate),
+      );
       const map = new Map<string, string[]>();
-      for (const row of data ?? []) {
+      for (const row of data) {
         const list = map.get(row.device_id as string) ?? [];
         list.push(row.marker_id as string);
         map.set(row.device_id as string, list);
@@ -1003,14 +1026,53 @@ function DispositivosPage() {
   // Passou a invalidar ["address_book"] e nao mais ["sessoes_ativas"]: o status
   // de atendimento agora vem dentro da propria linha, no status_presenca, entao
   // quem precisa ser refeito e a consulta da lista.
+  //
+  // Recarrega SÓ quando o evento muda o que a lista mostra (01/12/2026). Antes
+  // qualquer evento de connection_logs recarregava a lista inteira — e cada
+  // sessão aberta grava ali um sinal de vida (~77 por sessão, em média). Com 11
+  // sessões abertas a lista do super_admin foi pedida 19 mil vezes em 24 h, com
+  // pico de 72 por minuto. A regra agora:
+  //   - sessão `active` numa máquina que a lista NÃO mostra em atendimento →
+  //     recarrega. Vale para o INSERT e também para o 1º sinal de vida: a view
+  //     só diz "atendimento" depois que last_heartbeat_at é preenchido, e ele
+  //     nasce vazio. Daí em diante a lista já mostra atendimento e os sinais
+  //     seguintes são ignorados;
+  //   - sessão `ended` numa máquina que a lista mostra em atendimento →
+  //     recarrega (a view confere se não sobrou outra sessão aberta);
+  //   - o resto (sinal de vida repetido, DELETE da limpeza de retenção, máquina
+  //     fora da lista) não recarrega. Ficou de fora algo? O refetchInterval da
+  //     consulta acerta em até 30 s.
+  // E eventos em sequência viram UMA recarga, 2 s depois do primeiro.
   useEffect(() => {
+    let recargaMarcada: ReturnType<typeof setTimeout> | null = null;
+    const recarregarLista = () => {
+      if (recargaMarcada) return;
+      recargaMarcada = setTimeout(() => {
+        recargaMarcada = null;
+        queryClient.invalidateQueries({ queryKey: ["address_book"] });
+      }, 2000);
+    };
+    const mudaOQueAListaMostra = (sessao: { address_book_id?: string | null; status?: string }) => {
+      if (!sessao.address_book_id) return false;
+      const linha = queryClient
+        .getQueryData<AddressBookRow[]>(["address_book"])
+        ?.find((d) => d.id === sessao.address_book_id);
+      if (!linha || linha.status_presenca === "inativo") return false;
+      const mostraAtendimento = linha.status_presenca === "atendimento";
+      if (sessao.status === "active") return !mostraAtendimento;
+      if (sessao.status === "ended") return mostraAtendimento;
+      return false;
+    };
+
     const canal = supabase
       .channel("dispositivos_atendimento_rt")
       .on(
         "postgres_changes",
         { event: "*", schema: "public", table: "connection_logs" },
-        () => {
-          queryClient.invalidateQueries({ queryKey: ["address_book"] });
+        (payload) => {
+          // payload.new vem vazio ({}) no DELETE.
+          const sessao = payload.new as { address_book_id?: string | null; status?: string };
+          if (mudaOQueAListaMostra(sessao)) recarregarLista();
         },
       )
       .on(
@@ -1022,6 +1084,7 @@ function DispositivosPage() {
       )
       .subscribe();
     return () => {
+      if (recargaMarcada) clearTimeout(recargaMarcada);
       supabase.removeChannel(canal);
     };
   }, [queryClient]);
@@ -3026,13 +3089,17 @@ function AdicionarDispositivoDialog({
     queryKey: ["clients_lista", effectiveTenant],
     enabled: !!effectiveTenant,
     queryFn: async () => {
-      const { data, error } = await supabase
-        .from("clients")
-        .select("id, name, document, document_type")
-        .eq("tenant_id", effectiveTenant as string)
-        .order("name");
-      if (error) throw error;
-      return (data ?? []) as Array<{
+      // Em páginas: a Delvale tem mais de 1000 clientes e a API corta em 1000.
+      const data = await buscarTodas((de, ate) =>
+        supabase
+          .from("clients")
+          .select("id, name, document, document_type")
+          .eq("tenant_id", effectiveTenant as string)
+          .order("name")
+          .order("id")
+          .range(de, ate),
+      );
+      return data as Array<{
         id: string;
         name: string;
         document: string | null;
@@ -3715,13 +3782,17 @@ function EditarDispositivoDialog({
     queryKey: ["clients_lista", tenantScope],
     enabled: !!tenantScope,
     queryFn: async () => {
-      const { data, error } = await supabase
-        .from("clients")
-        .select("id, name, document, document_type")
-        .eq("tenant_id", tenantScope as string)
-        .order("name");
-      if (error) throw error;
-      return (data ?? []) as Array<{
+      // Em páginas: a Delvale tem mais de 1000 clientes e a API corta em 1000.
+      const data = await buscarTodas((de, ate) =>
+        supabase
+          .from("clients")
+          .select("id, name, document, document_type")
+          .eq("tenant_id", tenantScope as string)
+          .order("name")
+          .order("id")
+          .range(de, ate),
+      );
+      return data as Array<{
         id: string;
         name: string;
         document: string | null;
