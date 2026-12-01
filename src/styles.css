@@ -504,13 +504,21 @@
 /* ==========================================================================
  * Tema de Natal (lib/natal.ts e components/natal/enfeites.tsx).
  *
- * Liga sozinho de 1º/12 a 6/1 e só existe no shell autenticado: as classes
+ * Liga sozinho em dezembro (sai em 1º/1) e só existe no shell autenticado: as classes
  * abaixo nascem dentro do AppShell e a neve dos cartões depende do
  * `data-natal-cartoes` do `.af-app`. O login não recebe nada.
  *
  * Desempenho: tudo o que anima é transform ou opacity de uma camada inteira,
  * que a placa de vídeo faz sozinha; nada anima dentro de SVG nem troca fundo
  * em laço. Quem pediu menos movimento vê os enfeites parados.
+ *
+ * E tudo anda a 15 passos por segundo (steps), não a 60. O Ryan sentiu a troca
+ * de tela mais pesada (01/12/2026); medido no build de produção, 6 rodadas
+ * intercaladas: com as animações a 60 por segundo a troca ficou mais lenta que
+ * sem tema em todas as rodadas (mediana 84 × 72 ms); a 15 por segundo voltou ao
+ * tempo sem tema (70 ms). Só a neve a 15 não bastou, e pausar os enfeites
+ * durante a troca piorou. Para mudar a cadência: passos = duração × 15 (o
+ * pisca-pisca tem dois trechos, então é metade por trecho).
  * ========================================================================== */
 .natal-neve-camada {
   position: absolute;
@@ -527,17 +535,17 @@
 @media (prefers-reduced-motion: no-preference) {
   .natal-neve-longe {
     animation:
-      natal-cai-longe 24s linear infinite,
-      natal-balanco 7s ease-in-out infinite alternate;
+      natal-cai-longe 24s steps(360) infinite,
+      natal-balanco 7s steps(105) infinite alternate;
   }
   .natal-neve-perto {
     animation:
-      natal-cai-perto 15s linear infinite,
-      natal-balanco 5s ease-in-out -2s infinite alternate;
+      natal-cai-perto 15s steps(225) infinite,
+      natal-balanco 5s steps(75) -2s infinite alternate;
   }
   /* dois circuitos que se revezam, como pisca-pisca de verdade */
-  .natal-luzes-a { animation: natal-pisca 2.6s ease-in-out infinite; }
-  .natal-luzes-b { animation: natal-pisca 2.6s ease-in-out -1.3s infinite; }
+  .natal-luzes-a { animation: natal-pisca 2.6s steps(20) infinite; }
+  .natal-luzes-b { animation: natal-pisca 2.6s steps(20) -1.3s infinite; }
 }
 /* a queda anda exatamente um azulejo: a volta do laço não dá salto */
 @keyframes natal-cai-longe { from { transform: translate3d(0, 0, 0); } to { transform: translate3d(0, 300px, 0); } }

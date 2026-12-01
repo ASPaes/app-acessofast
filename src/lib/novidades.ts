@@ -33,7 +33,7 @@ export const NOVIDADES: Novidade[] = [
     tipo: "novo",
     titulo: "O painel entrou no clima de Natal",
     descricao:
-      "Até 6 de janeiro o painel ganha neve caindo no fundo, pisca-pisca na barra de cima, neve na borda dos cartões e o Otto de gorro de Papai Noel. A saudação da Visão geral também muda: Boas festas em dezembro, Feliz Natal nos dias 24 e 25 e Feliz Ano Novo até o Dia de Reis. Depois disso tudo volta ao normal sozinho.",
+      "Até 31 de dezembro o painel ganha neve caindo no fundo, pisca-pisca na barra de cima, neve na borda dos cartões e o Otto de gorro de Papai Noel. A saudação da Visão geral também muda: Boas festas em dezembro, Feliz Natal nos dias 24 e 25 e Feliz Ano Novo de 26 a 31. No dia 1º de janeiro tudo volta ao normal sozinho.",
     para: "todos",
   },
   {
