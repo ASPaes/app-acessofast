@@ -500,3 +500,69 @@
 @keyframes otto-ponto { 0%, 100% { opacity: 0.35; } 40% { opacity: 1; } }
 @keyframes otto-brilho { 0%, 100% { transform: scale(1); opacity: 1; } 50% { transform: scale(0.55); opacity: 0.5; } }
 @keyframes otto-zz { 0%, 100% { transform: translateY(0); opacity: 0.9; } 50% { transform: translateY(-2.23%); opacity: 0.5; } }
+
+/* ==========================================================================
+ * Tema de Natal (lib/natal.ts e components/natal/enfeites.tsx).
+ *
+ * Liga sozinho de 1º/12 a 6/1 e só existe no shell autenticado: as classes
+ * abaixo nascem dentro do AppShell e a neve dos cartões depende do
+ * `data-natal-cartoes` do `.af-app`. O login não recebe nada.
+ *
+ * Desempenho: tudo o que anima é transform ou opacity de uma camada inteira,
+ * que a placa de vídeo faz sozinha; nada anima dentro de SVG nem troca fundo
+ * em laço. Quem pediu menos movimento vê os enfeites parados.
+ * ========================================================================== */
+.natal-neve-camada {
+  position: absolute;
+  left: -48px;
+  right: -48px;
+  bottom: 0;
+  background-repeat: repeat;
+  will-change: transform;
+}
+.natal-luzes-a,
+.natal-luzes-b {
+  will-change: opacity;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .natal-neve-longe {
+    animation:
+      natal-cai-longe 24s linear infinite,
+      natal-balanco 7s ease-in-out infinite alternate;
+  }
+  .natal-neve-perto {
+    animation:
+      natal-cai-perto 15s linear infinite,
+      natal-balanco 5s ease-in-out -2s infinite alternate;
+  }
+  /* dois circuitos que se revezam, como pisca-pisca de verdade */
+  .natal-luzes-a { animation: natal-pisca 2.6s ease-in-out infinite; }
+  .natal-luzes-b { animation: natal-pisca 2.6s ease-in-out -1.3s infinite; }
+}
+/* a queda anda exatamente um azulejo: a volta do laço não dá salto */
+@keyframes natal-cai-longe { from { transform: translate3d(0, 0, 0); } to { transform: translate3d(0, 300px, 0); } }
+@keyframes natal-cai-perto { from { transform: translate3d(0, 0, 0); } to { transform: translate3d(0, 420px, 0); } }
+@keyframes natal-balanco { from { translate: -14px 0; } to { translate: 14px 0; } }
+@keyframes natal-pisca { 0%, 100% { opacity: 1; } 50% { opacity: 0.15; } }
+
+/* Neve acumulada na borda de cima dos cartões. O `relative` fica em camada para
+   que um cartão que se posiciona sozinho (absolute, sticky) continue mandando. */
+@layer components {
+  .af-app[data-natal-cartoes] [data-slot="card"] {
+    position: relative;
+  }
+}
+.af-app[data-natal-cartoes] [data-slot="card"]::before {
+  content: "";
+  position: absolute;
+  left: 12px;
+  right: 12px;
+  top: -6px;
+  height: 13px;
+  pointer-events: none;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='96' height='13'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0' y1='0' x2='0' y2='1'%3E%3Cstop offset='0' stop-color='%23ffffff'/%3E%3Cstop offset='.65' stop-color='%23eef3fb'/%3E%3Cstop offset='1' stop-color='%23c3cfe2'/%3E%3C/linearGradient%3E%3C/defs%3E%3Cpath d='M0 13V7C5 3 11 3 17 6C23 2 33 1 40 5C46 3 52 4 57 6C63 1 75 1 80 5C85 3 91 4 96 7V13Z' fill='url(%23g)'/%3E%3Cpath d='M0 13V11.5C30 9.5 66 9.5 96 11.5V13Z' fill='%23000' opacity='.12'/%3E%3C/svg%3E");
+  background-repeat: repeat-x;
+  background-size: 96px 13px;
+  /* pontas arredondadas: a neve some aos poucos em vez de cortar reto */
+  mask-image: linear-gradient(90deg, transparent, #000 14px, #000 calc(100% - 14px), transparent);
+}
