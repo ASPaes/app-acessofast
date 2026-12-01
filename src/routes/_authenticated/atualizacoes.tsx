@@ -4,6 +4,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { AppWindow, Cpu, FlaskConical, Loader2, Rocket, Undo2 } from "lucide-react";
 import { supabase } from "@/integrations/supabase/client";
+import { buscarTodas } from "@/lib/buscar-todas";
 import { useMe } from "@/hooks/use-me";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -450,14 +451,17 @@ function DialogTestar({
   const computadores = useQuery({
     queryKey: ["atualizacoes-computadores"],
     queryFn: async () => {
-      const { data, error } = await supabase
-        .from("address_book")
-        .select("id, alias, rustdesk_id, last_online, agent_version, client_version")
-        .eq("is_active", true)
-        .order("last_online", { ascending: false, nullsFirst: false })
-        .limit(1000);
-      if (error) throw error;
-      return (data ?? []) as unknown as Computador[];
+      // Em páginas (ver buscarTodas): era .limit(1000), que cortaria em silêncio.
+      const data = await buscarTodas((de, ate) =>
+        supabase
+          .from("address_book")
+          .select("id, alias, rustdesk_id, last_online, agent_version, client_version")
+          .eq("is_active", true)
+          .order("last_online", { ascending: false, nullsFirst: false })
+          .order("id")
+          .range(de, ate),
+      );
+      return data as unknown as Computador[];
     },
   });
 

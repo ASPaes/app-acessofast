@@ -39,6 +39,7 @@ import { useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { useEffect, useState } from "react";
 import { supabase } from "@/integrations/supabase/client";
+import { buscarTodas } from "@/lib/buscar-todas";
 import { useMe } from "@/hooks/use-me";
 import { AcessoRestrito } from "@/components/acesso-restrito";
 import {
@@ -392,10 +393,15 @@ function MonitoramentoPage() {
     queryKey: ["mon-devices-ref", me?.role, me?.tenant_id],
     enabled: isSuper,
     queryFn: async () => {
-      const q = supabase.from("address_book").select("id, alias, rustdesk_id, tenants(name)");
-      const { data, error } = await q;
-      if (error) throw error;
-      return (data ?? []) as unknown as DeviceRef[];
+      // Em páginas (ver buscarTodas): são os computadores de todas as empresas.
+      const data = await buscarTodas((de, ate) =>
+        supabase
+          .from("address_book")
+          .select("id, alias, rustdesk_id, tenants(name)")
+          .order("id")
+          .range(de, ate),
+      );
+      return data as unknown as DeviceRef[];
     },
   });
 
@@ -444,19 +450,28 @@ function MonitoramentoPage() {
 
   useEffect(() => {
     if (!isSuper) return;
+    // Cada sessão aberta grava um sinal de vida em connection_logs (~77 por
+    // sessão): sem agrupar, eram 3 consultas a cada sinal de qualquer sessão.
+    // Eventos em sequência viram UMA rodada, 2 s depois do primeiro.
+    let recargaMarcada: ReturnType<typeof setTimeout> | null = null;
     const channel = supabase
       .channel("mon_conn_logs_rt")
       .on(
         "postgres_changes",
         { event: "*", schema: "public", table: "connection_logs" },
         () => {
-          agentHealth.refetch();
-          sessionsSummary.refetch();
-          externalAccess.refetch();
+          if (recargaMarcada) return;
+          recargaMarcada = setTimeout(() => {
+            recargaMarcada = null;
+            agentHealth.refetch();
+            sessionsSummary.refetch();
+            externalAccess.refetch();
+          }, 2000);
         },
       )
       .subscribe();
     return () => {
+      if (recargaMarcada) clearTimeout(recargaMarcada);
       supabase.removeChannel(channel);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
