@@ -17,12 +17,20 @@ import {
   RefreshCw,
   Handshake,
 } from "lucide-react";
-import { Sidebar, SidebarContent, SidebarHeader, useSidebar } from "@/components/ui/sidebar";
+import {
+  Sidebar,
+  SidebarContent,
+  SidebarFooter,
+  SidebarHeader,
+  useSidebar,
+} from "@/components/ui/sidebar";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
 import acessofastLogo from "@/assets/acessofast-logo.png.asset.json";
 import { useSolicitacoesAcesso } from "@/hooks/use-solicitacoes-acesso";
 import { useSugestoesNovas } from "@/lib/sugestoes";
 import { useRevendedoresPendentes } from "@/lib/indicacoes";
+import { GorroPequeno, MonteDeNeve } from "@/components/natal/enfeites";
+import { useNatal } from "@/lib/natal";
 
 type NavItem = {
   title: string;
@@ -110,6 +118,7 @@ export function AppSidebar() {
   const collapsed = state === "collapsed";
   const pathname = useRouterState({ select: (r) => r.location.pathname });
   const isActive = (url: string) => pathname === url || pathname.startsWith(url + "/");
+  const natal = useNatal();
 
   const { data: me } = useQuery({
     queryKey: ["me"],
@@ -165,11 +174,12 @@ export function AppSidebar() {
           traço no meio a partia em dois. */}
       <SidebarHeader className="px-3 h-14 justify-center">
         <div className="flex items-center gap-2.5">
-          <img
-            src={acessofastLogo.url}
-            alt="AcessoFast"
-            className="h-7 w-7 object-contain shrink-0"
-          />
+          <span className="relative shrink-0">
+            <img src={acessofastLogo.url} alt="AcessoFast" className="h-7 w-7 object-contain" />
+            {natal.pecas.gorro && (
+              <GorroPequeno className="absolute -left-[6px] -top-[11px] w-[19px] -rotate-[22deg]" />
+            )}
+          </span>
           {!collapsed && (
             <div className="flex flex-col leading-tight min-w-0">
               <span className="text-[13px] font-semibold text-foreground truncate">AcessoFast</span>
@@ -201,6 +211,11 @@ export function AppSidebar() {
           </>
         )}
       </SidebarContent>
+      {natal.pecas.neve && (
+        <SidebarFooter className="p-0">
+          <MonteDeNeve recolhido={collapsed} />
+        </SidebarFooter>
+      )}
     </Sidebar>
   );
 }

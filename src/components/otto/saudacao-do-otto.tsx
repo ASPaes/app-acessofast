@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Otto, type OttoEstado } from "@/components/otto/otto";
 import { supabase } from "@/integrations/supabase/client";
+import { saudacaoDaEpoca, useNatal } from "@/lib/natal";
 
 // O topo do Dashboard: o Otto cumprimenta pelo horário do Brasil (não o do
 // computador de quem abre) e conta, numa frase, como está o momento. A cara dele
@@ -95,7 +96,13 @@ export function SaudacaoDoOtto({
   });
 
   const { cara, frase } = momento(resumo, isSuper);
-  const titulo = hora === null ? "Olá" : saudacao(hora);
+  // No tema de Natal o cumprimento vira o da época (lib/natal.ts); o resto da frase segue igual.
+  const natal = useNatal();
+  const titulo = natal.pecas.saudacao
+    ? saudacaoDaEpoca(natal)
+    : hora === null
+      ? "Olá"
+      : saudacao(hora);
 
   return (
     <div className="flex items-center gap-4">

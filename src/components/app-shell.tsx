@@ -16,6 +16,8 @@ import { OnboardingTour } from "@/components/onboarding/onboarding-tour";
 import { OttoAjudante } from "@/components/otto/otto-ajudante";
 import { Button } from "@/components/ui/button";
 import { useJaContratou } from "@/hooks/use-ja-contratou";
+import { BrilhoDeNatal, Neve, PiscaPisca, PreviaDoNatal } from "@/components/natal/enfeites";
+import { useNatal } from "@/lib/natal";
 import { URL_DOWNLOAD_AGENTE } from "@/lib/download-agente";
 
 const routeLabels: Record<string, string> = {
@@ -123,6 +125,7 @@ export function AppShell({ children }: { children: ReactNode }) {
     activeUsers > tenant.seat_limit;
 
   const scopeLabel = isSuper ? "Plataforma" : (tenant?.name ?? "");
+  const natal = useNatal();
 
   return (
     <SidebarProvider
@@ -131,10 +134,17 @@ export function AppShell({ children }: { children: ReactNode }) {
       {/* Camada de ambiente: `fixed`, atrás de tudo, sem eventos. Só existe
           dentro do shell autenticado — a tela de login não a recebe. */}
       <AmbientBackground />
+      {/* Tema de Natal (lib/natal.ts): liga sozinho de 1º/12 a 6/1. Atrás do
+          conteúdo, como o ambiente; o login não passa por aqui. */}
+      {natal.ativo && <BrilhoDeNatal />}
+      {natal.pecas.neve && <Neve />}
       {/* `af-app` é o escopo do acabamento visual do painel (ver styles.css).
           Fica AQUI, e não no <html>, para que a tela de login — que usa os
           mesmos componentes de UI — não herde nada disso. */}
-      <div className="af-app min-h-screen flex w-full text-foreground relative z-10">
+      <div
+        className="af-app min-h-screen flex w-full text-foreground relative z-10"
+        data-natal-cartoes={natal.pecas.cartoes ? "" : undefined}
+      >
         <AppSidebar />
         <div className="flex-1 flex flex-col min-w-0">
           {/* Translúcida, para a barra ler como parte do fundo em vez de uma
@@ -143,7 +153,9 @@ export function AppShell({ children }: { children: ReactNode }) {
               existe a camada de ambiente, que já é suave. Borrar o que já está
               borrado não muda pixel e ainda obrigaria a refazer o filtro a cada
               repintura da constelação. */}
-          <header className="h-14 flex items-center gap-3 border-b border-border-subtle bg-background/55 px-4">
+          {/* `relative z-20`: o pisca-pisca pendura da borda de baixo e passa por
+              cima do topo do conteúdo. */}
+          <header className="relative z-20 h-14 flex items-center gap-3 border-b border-border-subtle bg-background/55 px-4">
             <SidebarTrigger className="h-7 w-7 text-text-dim hover:text-foreground" />
             <div className="h-4 w-px bg-border-subtle" aria-hidden />
             <nav aria-label="Local" className="flex items-center gap-2 text-[13px] min-w-0">
@@ -190,6 +202,7 @@ export function AppShell({ children }: { children: ReactNode }) {
                 <UserMenu />
               </div>
             </div>
+            {natal.pecas.luzes && <PiscaPisca />}
           </header>
           {/* Sem fundo próprio: a camada de ambiente precisa aparecer por trás
               do conteúdo. Quem pinta o fundo é o `body` (ver styles.css). */}
@@ -222,6 +235,7 @@ export function AppShell({ children }: { children: ReactNode }) {
         </div>
       </div>
       <OnboardingTour userId={me?.id} role={me?.role} />
+      {import.meta.env.DEV && <PreviaDoNatal />}
     </SidebarProvider>
   );
 }

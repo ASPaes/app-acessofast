@@ -1,5 +1,6 @@
 import { useEffect, useId, useRef, type CSSProperties, type ReactNode } from "react";
 
+import { useNatal } from "@/lib/natal";
 import { cn } from "@/lib/utils";
 
 // Otto, o mascote do AcessoFast: um monitor de massinha branco com o rosto na
@@ -209,6 +210,59 @@ function Estrela({ x, y, k, cor }: { x: number; y: number; k: number; cor: strin
   );
 }
 
+/**
+ * Gorro de Papai Noel (tema de Natal, lib/natal.ts). Senta torto no canto de cima
+ * e a ponta cai para a esquerda, longe do balão de estado, que fica à direita.
+ * Camada parada dentro do corpo: flutua junto e não custa nada a mais por quadro.
+ */
+function GorroDoOtto({ id }: { id: string }) {
+  return (
+    <svg viewBox="8 16 224 224" className={CAMADA} aria-hidden>
+      <defs>
+        <radialGradient id={`${id}gv`} gradientUnits="userSpaceOnUse" cx={118} cy={14} r={120}>
+          <stop offset="0" stopColor="#ff6166" />
+          <stop offset=".5" stopColor="#e0262f" />
+          <stop offset="1" stopColor="#9a0e19" />
+        </radialGradient>
+        <linearGradient id={`${id}gp`} gradientUnits="userSpaceOnUse" x1={0} y1={36} x2={0} y2={64}>
+          <stop offset="0" stopColor="#ffffff" />
+          <stop offset=".55" stopColor="#eef2f8" />
+          <stop offset="1" stopColor="#c3cee0" />
+        </linearGradient>
+        <radialGradient id={`${id}gb`} cx=".36" cy=".3" r=".85">
+          <stop offset="0" stopColor="#ffffff" />
+          <stop offset=".6" stopColor="#eef2f8" />
+          <stop offset="1" stopColor="#b7c3d8" />
+        </radialGradient>
+      </defs>
+      {/* sombra do gorro na moldura */}
+      <path
+        d="M70 60L168 52"
+        stroke="#0a1426"
+        strokeOpacity={0.2}
+        strokeWidth={14}
+        strokeLinecap="round"
+      />
+      {/* o pano sobe da faixa e cai para a esquerda */}
+      <path d="M160 42C160 21 139 13 113 16C81 20 53 34 42 60C56 50 68 46 80 49Z" fill={`url(#${id}gv)`} />
+      {/* dobra por dentro, mais escura */}
+      <path d="M42 60C56 50 68 46 80 49L88 48C72 43 55 47 42 60Z" fill="#6e0812" opacity={0.5} />
+      {/* brilho no alto do pano */}
+      <path
+        d="M151 30C142 22 127 20 111 22"
+        fill="none"
+        stroke="#ffffff"
+        strokeOpacity={0.32}
+        strokeWidth={4}
+        strokeLinecap="round"
+      />
+      {/* faixa de pelúcia e pompom */}
+      <path d="M70 54L168 46" stroke={`url(#${id}gp)`} strokeWidth={17} strokeLinecap="round" />
+      <circle cx={40} cy={63} r={10.5} fill={`url(#${id}gb)`} />
+    </svg>
+  );
+}
+
 // ---- fora da tela ----
 // Um observador só para todos os Ottos: o que sai da tela ganha `data-otto-fora`,
 // que pausa as animações dele (styles.css) e o tira do olhar que segue o mouse.
@@ -342,6 +396,8 @@ export type OttoProps = {
   seguirMouse?: boolean;
   /** Olhar fixo, de -1 a 1 em cada eixo: [1, 0] é para a direita. Não combine com seguirMouse. */
   olhar?: [number, number];
+  /** Gorro de Papai Noel. Sem valor, segue o tema de Natal (lib/natal.ts). */
+  gorro?: boolean;
 };
 
 export function Otto({
@@ -351,8 +407,11 @@ export function Otto({
   rotulo,
   seguirMouse = false,
   olhar,
+  gorro,
 }: OttoProps) {
   const raiz = useRef<HTMLSpanElement>(null);
+  const natal = useNatal();
+  const comGorro = gorro ?? natal.pecas.gorro;
   useEffect(() => {
     const el = raiz.current;
     if (!el) return;
@@ -561,6 +620,8 @@ export function Otto({
             </g>
           </svg>
         </span>
+
+        {comGorro && <GorroDoOtto id={id} />}
 
         {/* enfeites: cada pedaço que anima é uma camada à parte, e a animação move a
             camada inteira — isso a placa de vídeo faz sem ocupar o processador. */}

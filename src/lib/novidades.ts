@@ -29,6 +29,14 @@ export type Novidade = {
 
 export const NOVIDADES: Novidade[] = [
   {
+    data: "2026-12-01",
+    tipo: "novo",
+    titulo: "O painel entrou no clima de Natal",
+    descricao:
+      "Até 6 de janeiro o painel ganha neve caindo no fundo, pisca-pisca na barra de cima, neve na borda dos cartões e o Otto de gorro de Papai Noel. A saudação da Visão geral também muda: Boas festas em dezembro, Feliz Natal nos dias 24 e 25 e Feliz Ano Novo até o Dia de Reis. Depois disso tudo volta ao normal sozinho.",
+    para: "todos",
+  },
+  {
     data: "2026-11-26",
     tipo: "melhoria",
     titulo: "Cobranças do AcessoFast identificadas no Asaas",
