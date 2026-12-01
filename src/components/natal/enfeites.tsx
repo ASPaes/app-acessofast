@@ -363,7 +363,7 @@ export function PreviaDoNatal() {
             </div>
           </div>
           <p className="text-[11px] leading-snug text-text-dim">
-            No painel publicado o tema liga sozinho de 1º/12 a 6/1 e esta caixa não aparece.
+            No painel publicado o tema liga sozinho em 1º/12, sai em 1º/1 e esta caixa não aparece.
           </p>
         </div>
       )}

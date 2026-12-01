@@ -3,8 +3,8 @@ import { useSyncExternalStore } from "react";
 /**
  * Tema de Natal do painel.
  *
- * Liga sozinho de 1º de dezembro a 6 de janeiro (Dia de Reis), pelo calendário de
- * Brasília, e desliga sozinho depois: ninguém precisa lembrar de tirar os enfeites.
+ * Liga sozinho em 1º de dezembro e sai em 1º de janeiro (decisão do Ryan, 01/12/2026), pelo
+ * calendário de Brasília. Desliga sozinho: ninguém precisa lembrar de tirar os enfeites.
  * Cada peça (neve, pisca-pisca, gorro do Otto…) pode ser desligada à parte, e a
  * escolha fica guardada neste navegador.
  *
@@ -26,7 +26,7 @@ export const PECAS_DO_NATAL: { id: PecaDoNatal; rotulo: string; detalhe: string 
 export type DiaSimulado = "hoje" | "natal" | "ano-novo";
 
 type Escolhas = {
-  /** null = pela data (1º/12 a 6/1). */
+  /** null = pela data (o mês de dezembro). */
   tema: boolean | null;
   desligadas: PecaDoNatal[];
   dia: DiaSimulado;
@@ -69,14 +69,14 @@ export function diaNoBrasil(d = new Date()) {
   };
 }
 
-export function ehEpocaDeNatal({ dia, mes }: { dia: number; mes: number }) {
-  return mes === 12 || (mes === 1 && dia <= 6);
+export function ehEpocaDeNatal({ mes }: { mes: number }) {
+  return mes === 12;
 }
 
-/** "Boas festas" em dezembro, "Feliz Natal" em 24 e 25, "Feliz Ano Novo" de 26/12 a 6/1. */
+/** "Boas festas" em dezembro, "Feliz Natal" em 24 e 25, "Feliz Ano Novo" de 26 a 31. */
 export function saudacaoDaEpoca({ dia, mes }: { dia: number; mes: number }) {
   if (mes === 12 && (dia === 24 || dia === 25)) return "Feliz Natal";
-  if ((mes === 12 && dia >= 26) || mes === 1) return "Feliz Ano Novo";
+  if (mes === 12 && dia >= 26) return "Feliz Ano Novo";
   return "Boas festas";
 }
 

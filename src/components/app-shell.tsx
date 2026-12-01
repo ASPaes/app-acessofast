@@ -134,7 +134,7 @@ export function AppShell({ children }: { children: ReactNode }) {
       {/* Camada de ambiente: `fixed`, atrás de tudo, sem eventos. Só existe
           dentro do shell autenticado — a tela de login não a recebe. */}
       <AmbientBackground />
-      {/* Tema de Natal (lib/natal.ts): liga sozinho de 1º/12 a 6/1. Atrás do
+      {/* Tema de Natal (lib/natal.ts): liga sozinho em dezembro. Atrás do
           conteúdo, como o ambiente; o login não passa por aqui. */}
       {natal.ativo && <BrilhoDeNatal />}
       {natal.pecas.neve && <Neve />}
