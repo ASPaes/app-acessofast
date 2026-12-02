@@ -29,6 +29,14 @@ export type Novidade = {
 
 export const NOVIDADES: Novidade[] = [
   {
+    data: "2026-12-02",
+    tipo: "correcao",
+    titulo: "Fim do falso aviso de coletor parado",
+    descricao:
+      "A indicação de servidor no topo do painel às vezes ficava amarela com Coletor parado há 65s mesmo com tudo funcionando, porque o limite do aviso era menor que o intervalo normal de coleta. Agora o aviso só aparece quando a coleta realmente falha duas vezes seguidas.",
+    para: "plataforma",
+  },
+  {
     data: "2026-12-01",
     tipo: "novo",
     titulo: "O painel entrou no clima de Natal",
