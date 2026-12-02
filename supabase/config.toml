@@ -76,3 +76,7 @@ verify_jwt = true
 
 [functions.asaas-webhook-prod]
 verify_jwt = false
+
+# Boleto de plano gerado pela plataforma; a funcao confere super_admin em profiles.
+[functions.boleto-plano]
+verify_jwt = true

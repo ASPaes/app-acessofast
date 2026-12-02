@@ -1,8 +1,23 @@
-// AcessoFast — asaas-webhook-prod (v6)
+// AcessoFast — asaas-webhook-prod (v7)
 // PRODUCAO. verify_jwt = FALSE: quem chama e o Asaas (sem JWT); auth via header
 // asaas-access-token.
 // REGRA DE OURO: sempre responder 200 (exceto token invalido). 15 nao-2xx
 // seguidas fazem o Asaas PAUSAR a fila inteira.
+//
+// v7 (02/12/2026) — plano por boleto (edge boleto-plano, caso Amazonas):
+//   O super admin gera no painel uma assinatura mensal por boleto (ou uma
+//   cobranca anual) com externalReference = id da contratacao. Duas mudancas:
+//   (a) passo 3: sem checkout e sem externalReference na cobranca, a
+//       contratacao tambem e achada pela assinatura (signup_intents.
+//       asaas_subscription_id, que a boleto-plano grava ao criar e o passo 4
+//       grava no 1o pagamento de qualquer assinatura).
+//   (b) passo 9: contratacao ja aplicada respondia "already_applied" e parava.
+//       Numa mensalidade paga DEPOIS de vencida (conta past_due ou suspensa),
+//       isso deixava a conta bloqueada com o mes pago — boleto pago atrasado e
+//       o caso comum. Agora, se a conta foi achada pela assinatura deste
+//       pagamento e esta atrasada ou suspensa, segue para a reativacao do passo
+//       10. So assinatura: a parcela de cartao do anual chega como RECEIVED
+//       mes a mes e nao pode reativar uma conta suspensa por outro motivo.
 //
 // v6 (26/11/2026) — descricao das cobrancas no Asaas:
 //   A conta do Asaas e da ASP inteira, e o checkout nao passa descricao para a
@@ -363,6 +378,17 @@ Deno.serve(async (req) => {
       .eq("id", payment.externalReference).maybeSingle();
     intent = data ?? null;
   }
+  // (v7a) Mensalidade sem checkout e sem externalReference: pela assinatura.
+  if (!intent && payment?.subscription) {
+    const { data } = await db.from("signup_intents").select(ICOLS)
+      .eq("asaas_subscription_id", payment.subscription)
+      .eq("environment", ENV)
+      .not("tenant_id", "is", null)
+      .order("created_at", { ascending: false })
+      .limit(1)
+      .maybeSingle();
+    intent = data ?? null;
+  }
 
   // 4) Vincula os IDs do Asaas a intencao assim que der.
   if (intent && payment) {
@@ -458,8 +484,11 @@ Deno.serve(async (req) => {
   };
 
   if (intent && intent.tenant_id) {
-    if (intent.status === "provisioned") return await finish("already_applied", { tenant_id: intent.tenant_id });
-    return await aplicarNaConta(intent.tenant_id, "plan_applied");
+    if (intent.status !== "provisioned") return await aplicarNaConta(intent.tenant_id, "plan_applied");
+    // (v7b) Mensalidade paga atrasada: a conta desta assinatura volta no passo 10.
+    const mensalidadeAtrasada = tenantPelaAssinatura && tenant.id === intent.tenant_id && !isento(tenant)
+      && (tenant.billing_status === "past_due" || tenant.billing_status === "suspended");
+    if (!mensalidadeAtrasada) return await finish("already_applied", { tenant_id: intent.tenant_id });
   }
 
   // 10) REATIVACAO por pagamento avulso (sem intencao vinculada).
