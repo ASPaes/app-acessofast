@@ -30,6 +30,14 @@ export type Novidade = {
 export const NOVIDADES: Novidade[] = [
   {
     data: "2026-12-02",
+    tipo: "novo",
+    titulo: "Plano pago por boleto",
+    descricao:
+      "No Financeiro, aba Boletos, dá para gerar o boleto de um plano para o cliente que só paga assim: mensal (um boleto por mês, gerado e enviado sozinho) ou anual. O boleto não aparece no site nem no checkout. Quando o banco compensa, a conta é liberada sozinha, e a lista mostra cada boleto como aguardando, pago ou vencido, com o link para mandar ao cliente.",
+    para: "plataforma",
+  },
+  {
+    data: "2026-12-02",
     tipo: "correcao",
     titulo: "Fim do falso aviso de coletor parado",
     descricao:

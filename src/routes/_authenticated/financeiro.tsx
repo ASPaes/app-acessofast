@@ -22,6 +22,7 @@ import { ConviteGrupoWhatsapp, jaEntrouNoGrupo } from "@/components/convite-grup
 import { AcessoRestrito } from "@/components/acesso-restrito";
 import { SecaoCupons } from "@/components/secao-cupons";
 import { PagamentosPorFora } from "@/components/pagamentos-por-fora";
+import { BoletosPlano } from "@/components/boletos-plano";
 import { StatCard } from "@/components/stat-card";
 import type { KpiInfo } from "@/components/kpi-info";
 import { useJaContratou } from "@/hooks/use-ja-contratou";
@@ -1158,6 +1159,7 @@ function FinanceiroPlataforma() {
           <TabsTrigger value="contas">Contas</TabsTrigger>
           <TabsTrigger value="pagamentos">Pagamentos</TabsTrigger>
           <TabsTrigger value="por-fora">Pagamentos por fora</TabsTrigger>
+          <TabsTrigger value="boletos">Boletos</TabsTrigger>
           <TabsTrigger value="cupons">Cupons</TabsTrigger>
         </TabsList>
 
@@ -1383,6 +1385,10 @@ function FinanceiroPlataforma() {
 
         <TabsContent value="por-fora" className="mt-4">
           <PagamentosPorFora />
+        </TabsContent>
+
+        <TabsContent value="boletos" className="mt-4">
+          <BoletosPlano />
         </TabsContent>
       </Tabs>
     </div>
