@@ -29,6 +29,14 @@ export type Novidade = {
 
 export const NOVIDADES: Novidade[] = [
   {
+    data: "2026-12-03",
+    tipo: "correcao",
+    titulo: "Versão do agente: Mac separado do Windows",
+    descricao:
+      "Na tela Dispositivos, a coluna Agente compara cada computador só com os do mesmo sistema. O Mac de teste, com agente mais novo, estava sendo contado como Windows e pintava de laranja os Windows que já estavam na última versão.",
+    para: "plataforma",
+  },
+  {
     data: "2026-12-02",
     tipo: "novo",
     titulo: "Plano pago por boleto",

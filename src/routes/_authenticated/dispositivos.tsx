@@ -213,6 +213,7 @@ type ResumoDispositivos = {
   sem_status: number;
   desconhecidos: number;
   versao_windows: string | null;
+  versao_macos?: string | null;
   versao_android: string | null;
 };
 
@@ -439,17 +440,23 @@ function emInstalacao(d: { created_at: string }): boolean {
   return Date.now() - new Date(d.created_at).getTime() < JANELA_INSTALACAO_MS;
 }
 
-// Balde de comparacao de versao: Windows e Android tem cadencias de build
+// Balde de comparacao de versao: Windows, Mac e Android tem builds e cadencias
 // diferentes, entao "o mais novo" so faz sentido dentro de uma plataforma. O os
 // do address_book e gravado na matricula: "Windows <build>" pelo enroll.go,
-// "Android <versao>" pelo agente embutido.
+// "macOS <versao>" pelo agente do Mac, "Android <versao>" pelo agente embutido.
 //
 // Delega a isMobileOs de proposito: sao a MESMA pergunta ("e movel?") com
 // retornos diferentes, e duas copias do teste divergiriam calado — a lista
 // mostraria icone de celular enquanto a coluna Agente comparava o aparelho
 // contra os builds de Windows.
+//
+// O Mac tem balde proprio desde 03/12/2026: o primeiro Mac (agente de 02/12)
+// caiu no balde do Windows e pintou de laranja todo Windows na versao-alvo.
+// O teste "macos%" e o mesmo do banco (resumo_dispositivos e os resolve_*).
 function plataformaDe(os: string | null | undefined): string {
-  return isMobileOs(os) ? "android" : "windows";
+  if (isMobileOs(os)) return "android";
+  if (os && /^macos/i.test(os.trim())) return "macos";
+  return "windows";
 }
 
 // Billing (coluna Consumo + cards). Dia corrente em America/Sao_Paulo (GMT-3),
@@ -1334,9 +1341,10 @@ function DispositivosPage() {
   const versoesMaisNovas = useMemo(() => {
     const max = new Map<string, string>();
     if (resumo?.versao_windows) max.set("windows", resumo.versao_windows);
+    if (resumo?.versao_macos) max.set("macos", resumo.versao_macos);
     if (resumo?.versao_android) max.set("android", resumo.versao_android);
     return max;
-  }, [resumo?.versao_windows, resumo?.versao_android]);
+  }, [resumo?.versao_windows, resumo?.versao_macos, resumo?.versao_android]);
 
   // Versao do agente de um device. Mostra so a data do build (o rotulo completo,
   // com sha, fica no title) e pinta de warning quem esta atras da sua plataforma.
@@ -1371,7 +1379,9 @@ function DispositivosPage() {
           title={
             plataformaDe(d.os) === "android"
               ? "Versão antiga do app, anterior ao reporte de versão. Atualize o AcessoFast no celular."
-              : "Versão anterior a 10/08/2026: não se atualiza sozinha e não reporta status. O computador continua acessível normalmente; reinstale o AcessoFast quando puder."
+              : plataformaDe(d.os) === "macos"
+                ? "O agente do Mac ainda não informou a versão. Reinstale o AcessoFast no Mac se continuar assim."
+                : "Versão anterior a 10/08/2026: não se atualiza sozinha e não reporta status. O computador continua acessível normalmente; reinstale o AcessoFast quando puder."
           }
         >
           <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
