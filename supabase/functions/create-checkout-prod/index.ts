@@ -1,5 +1,19 @@
-// AcessoFast — create-checkout-prod (v8)
+// AcessoFast — create-checkout-prod (v9)
 // PRODUCAO. verify_jwt = FALSE: chamado pelo site comercial (visitante anonimo).
+//
+// v9 (07/12/2026) — voucher SOMA com o preco de lancamento:
+//   Ate a v8 valia so o maior dos dois (regra da v5). Com o lancamento em 30%,
+//   todo voucher de ate 30% perdia: o cliente pagava o mesmo que sem ele e o uso
+//   era gasto mesmo assim (Digi, DIGI2026 de 20%, 06/12/2026). Decisao do Ryan:
+//   o voucher desconta EM CIMA do preco de lancamento, que e o preco que a
+//   vitrine mostra. Scale mensal: 539,00 -> 377,30 (lancamento) -> 301,84 (20%).
+//   Cada degrau arredonda, como a vitrine.
+//
+//   No mensal cada desconto tem o seu prazo (lancamento 12 cobrancas; voucher N
+//   ou todas), entao o valor pode mudar duas vezes. A janela ganhou um segundo
+//   degrau (next_value_cents/next_months, migration 20261207120000) e a
+//   promo_window_mark_restored passa de um degrau ao outro sozinha: a
+//   asaas-webhook-prod e o promo-restore-sweep nao mudaram.
 //
 // v8 (26/11/2026) — e-mail que ja tem conta nao abre checkout aqui:
 //   Este checkout cria conta NOVA: o webhook so liga a compra a uma conta quando
@@ -162,6 +176,37 @@ async function hmacDoc(doc) {
 // promo_code_preview / redeem_promo_code retornam table(...): sempre 1 linha.
 const umaLinha = (data) => (Array.isArray(data) ? data[0] : data);
 
+// (v9) Preco e janela com os descontos que valem agora. `descontos` vem na ordem
+// em que se aplicam (lancamento, depois voucher), cada um { pct, months } com
+// months null = sem prazo. Cada degrau arredonda: o voucher desconta do preco que
+// a vitrine mostra, nao da tabela. A MESMA funcao esta na create-renewal-prod.
+//
+// No mensal devolve a janela que devolve o preco quando um desconto vence. Sao
+// no maximo dois descontos, entao no maximo dois degraus. No anual a cobranca e
+// unica e ja cobre o periodo: sem janela.
+function planoDeDescontos(full_cents, descontos, mensal) {
+  const valorCom = (lista) =>
+    lista.reduce((v, d) => Math.round((v * (100 - d.pct)) / 100), full_cents);
+  const amount_cents = valorCom(descontos);
+  if (!mensal) return { amount_cents, janela: null };
+
+  const fins = [...new Set(descontos.map((d) => d.months).filter((m) => m !== null))]
+    .sort((a, b) => a - b);
+  if (fins.length === 0) return { amount_cents, janela: null };
+
+  // Valor da assinatura depois de `fim` cobrancas: so os descontos que ainda valem.
+  const depoisDe = (fim) => valorCom(descontos.filter((d) => d.months === null || d.months > fim));
+  return {
+    amount_cents,
+    janela: {
+      discount_months: fins[0],
+      full_value_cents: depoisDe(fins[0]),
+      next_value_cents: fins.length > 1 ? depoisDe(fins[1]) : null,
+      next_months: fins.length > 1 ? fins[1] - fins[0] : null,
+    },
+  };
+}
+
 Deno.serve(async (req) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: CORS });
   if (req.method !== "POST") return j({ error: "method_not_allowed" }, 405);
@@ -265,36 +310,37 @@ Deno.serve(async (req) => {
   // Os dias extras de trial do voucher nao valem aqui: assinatura nao tem trial.
   // Se o voucher so der dias, ele e aceito e simplesmente nao muda o preco.
   //
-  // (v5) Lancamento e voucher NAO se somam: aplica-se o maior. Empate vai para o
-  // lancamento, que e a promessa feita na vitrine para todo mundo.
-  const usa_lancamento =
-    launch_percent !== null && launch_percent >= (discount_percent ?? 0);
-  const applied_percent = usa_lancamento ? launch_percent : discount_percent;
-  const applied_source = applied_percent === null ? null : usa_lancamento ? "launch" : "promo";
+  // (v9) Lancamento e voucher SE SOMAM: o voucher entra em cima do preco de
+  // lancamento. Ate a v8 valia so o maior.
+  const usa_lancamento = launch_percent !== null;
+  const usa_voucher = discount_percent !== null;
+  const descontos = [];
+  if (usa_lancamento) descontos.push({ pct: launch_percent, months: launch_months });
+  if (usa_voucher) descontos.push({ pct: discount_percent, months: discount_months });
+  const { amount_cents, janela } = planoDeDescontos(full_cents, descontos, billing_cycle === "monthly");
 
-  const amount_cents = applied_percent === null
-    ? full_cents
-    : Math.round((full_cents * (100 - applied_percent)) / 100);
+  const applied_source = usa_lancamento && usa_voucher
+    ? "launch+promo"
+    : usa_lancamento ? "launch" : usa_voucher ? "promo" : null;
 
-  if (applied_percent !== null && amount_cents < MIN_CHARGE_CENTS) {
+  if (applied_source !== null && amount_cents < MIN_CHARGE_CENTS) {
     // Na pratica so um voucher chega a esse ponto; o desconto de lancamento e
     // teto de 90% sobre planos de centenas de reais.
-    if (applied_source === "promo")
+    if (usa_voucher)
       return j({ error: "promo_code_invalid", reason: "discount_too_large" }, 400);
     console.error("desconto de lancamento abaixo do minimo do Asaas:", plan_code, amount_cents);
     return j({ error: "amount_below_minimum" }, 400);
   }
 
-  // Prazo do desconto que de fato entrou no preco. (v6) O lancamento tambem tem
-  // prazo agora, entao os dois caminhos caem na mesma regra.
-  const applied_months =
-    applied_source === "launch" ? launch_months : applied_source === "promo" ? discount_months : null;
+  // Desconto total sobre a tabela, so para a resposta (30% + 20% = 44%).
+  const applied_percent = applied_source === null
+    ? null
+    : Math.round((1 - amount_cents / full_cents) * 1000) / 10;
 
-  // A janela so faz sentido no mensal com prazo. No anual a cobranca e unica e
+  // A janela so existe no mensal com algum prazo. No anual a cobranca e unica e
   // ja cobre o periodo; no mensal sem prazo o desconto vale enquanto a
   // assinatura durar, que e o que o value reduzido ja faz sozinho.
-  const precisaJanela =
-    applied_percent !== null && applied_months !== null && billing_cycle === "monthly";
+  const precisaJanela = janela !== null;
 
   const { data: intent, error: intentErr } = await db
     .from("signup_intents")
@@ -343,15 +389,18 @@ Deno.serve(async (req) => {
   }
 
   // (v6) Nao depende mais de haver voucher: o desconto de lancamento abre a
-  // janela do mesmo jeito, com redemption_id nulo.
+  // janela do mesmo jeito, com redemption_id nulo. (v9) Com voucher no preco, a
+  // janela aponta para o resgate: se ele for devolvido, ela vai junto (cascade).
   if (precisaJanela) {
     const { error: wErr } = await db.rpc("promo_window_open", {
-      p_redemption_id: applied_source === "promo" ? redemptionId : null,
+      p_redemption_id: usa_voucher ? redemptionId : null,
       p_signup_intent_id: intent.id,
-      p_full_value_cents: full_cents,
+      p_full_value_cents: janela.full_value_cents,
       p_discounted_value_cents: amount_cents,
-      p_discount_months: applied_months,
+      p_discount_months: janela.discount_months,
       p_environment: ENV,
+      p_next_value_cents: janela.next_value_cents,
+      p_next_months: janela.next_months,
     });
     if (wErr) {
       // Sem a janela o desconto viraria vitalicio. Melhor abortar o checkout.
@@ -362,12 +411,10 @@ Deno.serve(async (req) => {
   }
 
   const value = amount_cents / 100;
-  const sufixoDesconto =
-    applied_source === "launch"
-      ? ` — Preco de lancamento ${applied_percent}% OFF`
-      : applied_source === "promo"
-        ? ` — ${applied_percent}% OFF (${promo_code})`
-        : "";
+  const partesDesconto = [];
+  if (usa_lancamento) partesDesconto.push(`Preco de lancamento ${launch_percent}% OFF`);
+  if (usa_voucher) partesDesconto.push(`${discount_percent}% OFF (${promo_code})`);
+  const sufixoDesconto = partesDesconto.length ? ` — ${partesDesconto.join(" + ")}` : "";
   const payload = {
     billingTypes: ["CREDIT_CARD"],
     minutesToExpire: 60,
@@ -431,13 +478,15 @@ Deno.serve(async (req) => {
     promo_code: promo_code || null,
     amount_cents,
     full_amount_cents: full_cents,
-    // Do voucher, aceito ou nao aplicado por perder para o lancamento.
+    // Do voucher. (v9) Sempre entra no preco quando tem percentual.
     discount_percent,
     discount_months,
-    // (v5) O que de fato entrou no preco. (v6) applied_months = por quantas
-    // cobrancas mensais ele vale; null = enquanto a assinatura durar.
+    // (v9) Desconto total sobre a tabela, com os dois somados (30% + 20% = 44).
+    // applied_discount_months = cobrancas ate o primeiro degrau da janela; null =
+    // o valor nao muda enquanto a assinatura durar (ou anual).
     applied_discount_percent: applied_percent,
-    applied_discount_months: applied_months,
+    applied_discount_months: janela?.discount_months ?? null,
+    // "launch", "promo", "launch+promo" ou null.
     discount_source: applied_source,
     launch_discount_percent: launch_percent,
     launch_discount_months: launch_months,

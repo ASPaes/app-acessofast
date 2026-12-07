@@ -1,6 +1,12 @@
-// AcessoFast — create-renewal-prod (v5)
+// AcessoFast — create-renewal-prod (v6)
 // PRODUCAO. Tenant que JA EXISTE: trial->pagante, renovacao, troca de plano.
 // verify_jwt = TRUE: quem chama e o admin logado. Tenant vem do JWT, nunca do body.
+//
+// v6 (07/12/2026) — cupom SOMA com o preco de lancamento, igual a
+//   create-checkout-prod v9 (decisao do Ryan depois do caso Digi): o cupom
+//   reservado desconta em cima do preco de lancamento, cada degrau arredondado.
+//   O motivo "launch_offer_better" deixou de existir: cupom valido sempre entra.
+//   No mensal a janela pode ter dois degraus (next_value_cents/next_months).
 //
 // v5 (23/10/2026) — OFERTA DE LANCAMENTO, igual a create-checkout-prod v6 do site:
 //   o painel cobrava o preco de tabela enquanto o site vendia com desconto. Agora
@@ -64,6 +70,37 @@ const CORS = {
 };
 const j = (b, s = 200) =>
   new Response(JSON.stringify(b), { status: s, headers: { "content-type": "application/json", ...CORS } });
+
+// (v6) Preco e janela com os descontos que valem agora. `descontos` vem na ordem
+// em que se aplicam (lancamento, depois cupom), cada um { pct, months } com
+// months null = sem prazo. Cada degrau arredonda: o cupom desconta do preco que
+// a tela mostra, nao da tabela. Copia fiel da create-checkout-prod v9.
+//
+// No mensal devolve a janela que devolve o preco quando um desconto vence. Sao
+// no maximo dois descontos, entao no maximo dois degraus. No anual a cobranca e
+// unica e ja cobre o periodo: sem janela.
+function planoDeDescontos(full_cents, descontos, mensal) {
+  const valorCom = (lista) =>
+    lista.reduce((v, d) => Math.round((v * (100 - d.pct)) / 100), full_cents);
+  const amount_cents = valorCom(descontos);
+  if (!mensal) return { amount_cents, janela: null };
+
+  const fins = [...new Set(descontos.map((d) => d.months).filter((m) => m !== null))]
+    .sort((a, b) => a - b);
+  if (fins.length === 0) return { amount_cents, janela: null };
+
+  // Valor da assinatura depois de `fim` cobrancas: so os descontos que ainda valem.
+  const depoisDe = (fim) => valorCom(descontos.filter((d) => d.months === null || d.months > fim));
+  return {
+    amount_cents,
+    janela: {
+      discount_months: fins[0],
+      full_value_cents: depoisDe(fins[0]),
+      next_value_cents: fins.length > 1 ? depoisDe(fins[1]) : null,
+      next_months: fins.length > 1 ? fins[1] - fins[0] : null,
+    },
+  };
+}
 
 Deno.serve(async (req) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: CORS });
@@ -146,19 +183,6 @@ Deno.serve(async (req) => {
     }
   }
 
-  let amount_cents = full_cents;
-  if (promo) {
-    const candidato = Math.round((full_cents * (100 - promo.applied_discount_percent)) / 100);
-    if (candidato < MIN_CHARGE_CENTS) {
-      // O Asaas recusaria a cobranca. Melhor renovar sem desconto e manter o
-      // cupom reservado do que travar o cliente.
-      promo_skipped = "discount_too_large";
-      promo = null;
-    } else {
-      amount_cents = candidato;
-    }
-  }
-
   // 4b) (v5) OFERTA DE LANCAMENTO — a mesma RPC que o site le para a vitrine e que a
   //     create-checkout-prod usa para cobrar. is_active ja vem combinado com "ainda
   //     ha vaga". Sem resposta, o valor certo e desconhecido: aborta.
@@ -172,30 +196,45 @@ Deno.serve(async (req) => {
   // null = sem prazo (o preco de lancamento valeria enquanto a assinatura durasse).
   const launch_months = launch_percent === null ? null : (oferta.discount_months ?? null);
 
-  const usa_lancamento =
-    launch_percent !== null && launch_percent >= (promo?.applied_discount_percent ?? 0);
-  if (usa_lancamento) {
-    if (promo) {
-      // Perdeu para o lancamento: nao e amarrado a esta cobranca, entao segue
-      // reservado na conta para uma proxima.
-      promo_skipped = "launch_offer_better";
+  // 4c) (v6) Lancamento e cupom SE SOMAM: o cupom entra em cima do preco de
+  //     lancamento. Ate a v5 valia so o maior e o cupom menor ficava guardado.
+  const mensal = billing_cycle === "monthly";
+  const usa_lancamento = launch_percent !== null;
+  const descontos = [];
+  if (usa_lancamento) descontos.push({ pct: launch_percent, months: launch_months });
+  if (promo) {
+    const comCupom = [
+      ...descontos,
+      { pct: promo.applied_discount_percent, months: promo.applied_discount_months },
+    ];
+    if (planoDeDescontos(full_cents, comCupom, mensal).amount_cents < MIN_CHARGE_CENTS) {
+      // O Asaas recusaria a cobranca. Melhor renovar sem o cupom e mante-lo
+      // reservado do que travar o cliente.
+      promo_skipped = "discount_too_large";
       promo = null;
-    }
-    amount_cents = Math.round((full_cents * (100 - launch_percent)) / 100);
-    if (amount_cents < MIN_CHARGE_CENTS) {
-      console.error("desconto de lancamento abaixo do minimo do Asaas:", plan_code, amount_cents);
-      return j({ error: "amount_below_minimum" }, 400);
+    } else {
+      descontos.splice(0, descontos.length, ...comCupom);
     }
   }
-  const discount_source = usa_lancamento ? "launch" : promo ? "promo" : null;
-  const applied_percent = usa_lancamento ? launch_percent : (promo?.applied_discount_percent ?? null);
-  const applied_months = usa_lancamento ? launch_months : (promo?.applied_discount_months ?? null);
+  const { amount_cents, janela } = planoDeDescontos(full_cents, descontos, mensal);
+  if (usa_lancamento && amount_cents < MIN_CHARGE_CENTS) {
+    console.error("desconto de lancamento abaixo do minimo do Asaas:", plan_code, amount_cents);
+    return j({ error: "amount_below_minimum" }, 400);
+  }
 
-  // A janela so faz sentido no mensal com prazo. No anual a cobranca e unica; no
+  const discount_source = usa_lancamento && promo
+    ? "launch+promo"
+    : usa_lancamento ? "launch" : promo ? "promo" : null;
+  // Desconto total sobre a tabela, so para a resposta (30% + 20% = 44%).
+  const applied_percent = discount_source === null
+    ? null
+    : Math.round((1 - amount_cents / full_cents) * 1000) / 10;
+  const applied_months = janela?.discount_months ?? null;
+
+  // A janela so existe no mensal com algum prazo. No anual a cobranca e unica; no
   // mensal sem prazo o desconto vale enquanto a assinatura durar, que e o que o
   // value reduzido ja faz.
-  const precisaJanela =
-    discount_source !== null && applied_months !== null && billing_cycle === "monthly";
+  const precisaJanela = janela !== null;
 
   // 5) Intencao JA COM tenant_id: e esse campo que faz o webhook chamar apply_paid_plan.
   const { data: intent, error: intentErr } = await db.from("signup_intents").insert({
@@ -235,13 +274,16 @@ Deno.serve(async (req) => {
 
   if (precisaJanela) {
     // (v5) Lancamento abre a janela com redemption_id NULL, como no site.
+    // (v6) Com cupom no preco ela aponta para o resgate.
     const { data: wid, error: wErr } = await db.rpc("promo_window_open", {
-      p_redemption_id: discount_source === "promo" ? promo.id : null,
+      p_redemption_id: promo ? promo.id : null,
       p_signup_intent_id: intent.id,
-      p_full_value_cents: full_cents,
+      p_full_value_cents: janela.full_value_cents,
       p_discounted_value_cents: amount_cents,
-      p_discount_months: applied_months,
+      p_discount_months: janela.discount_months,
       p_environment: ENV,
+      p_next_value_cents: janela.next_value_cents,
+      p_next_months: janela.next_months,
     });
     if (wErr) {
       // Sem a janela o desconto de N meses viraria vitalicio na assinatura.
@@ -254,12 +296,10 @@ Deno.serve(async (req) => {
 
   // 6) Checkout no Asaas. Anual = DETACHED+INSTALLMENT (ate 3x); mensal = assinatura recorrente.
   const today = new Date().toLocaleDateString("en-CA", { timeZone: "America/Sao_Paulo" });
-  const sufixoDesconto =
-    discount_source === "launch"
-      ? ` — Preco de lancamento ${applied_percent}% OFF`
-      : discount_source === "promo"
-        ? ` — ${applied_percent}% OFF (${promo.code})`
-        : "";
+  const partesDesconto = [];
+  if (usa_lancamento) partesDesconto.push(`Preco de lancamento ${launch_percent}% OFF`);
+  if (promo) partesDesconto.push(`${promo.applied_discount_percent}% OFF (${promo.code})`);
+  const sufixoDesconto = partesDesconto.length ? ` — ${partesDesconto.join(" + ")}` : "";
   const payload = {
     billingTypes: ["CREDIT_CARD"],
     minutesToExpire: 60,

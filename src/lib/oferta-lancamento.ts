@@ -39,6 +39,20 @@ export function aplicarDesconto(centavos: number, percent: number): number {
   return Math.round((centavos * (100 - percent)) / 100);
 }
 
+/**
+ * Lançamento e cupom somam (desde 07/12/2026): o cupom desconta em cima do preço
+ * de lançamento, arredondando a cada degrau, na mesma ordem do servidor
+ * (planoDeDescontos da create-checkout-prod e da create-renewal-prod).
+ */
+export function aplicarDescontos(
+  centavos: number,
+  pctOferta: number | null,
+  pctCupom: number | null,
+): number {
+  const comOferta = pctOferta === null ? centavos : aplicarDesconto(centavos, pctOferta);
+  return pctCupom === null ? comOferta : aplicarDesconto(comOferta, pctCupom);
+}
+
 /** Percentual da oferta, ou null quando ela não vale agora. */
 export function percentualDaOferta(oferta: OfertaLancamento | null | undefined): number | null {
   return oferta?.is_active ? oferta.discount_percent : null;
