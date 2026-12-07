@@ -13,7 +13,7 @@ import {
 import { Check, Loader2 } from "lucide-react";
 import { toast } from "sonner";
 import {
-  aplicarDesconto,
+  aplicarDescontos,
   percentualDaOferta,
   rotuloDaOferta,
   useOfertaLancamento,
@@ -110,7 +110,9 @@ export function PlanPickerDialog({
     queryFn: async () => {
       const { data, error } = await supabase
         .from("plans")
-        .select("code, name, price_month_cents, price_year_cents, max_users, max_concurrent_per_tech")
+        .select(
+          "code, name, price_month_cents, price_year_cents, max_users, max_concurrent_per_tech",
+        )
         .in("code", PLANOS_COMPRAVEIS)
         .eq("is_active", true)
         .order("price_month_cents");
@@ -139,19 +141,13 @@ export function PlanPickerDialog({
   const cupomVale = (planCode: string) =>
     !!cupom && (cupom.plan_codes === null || cupom.plan_codes.includes(planCode));
 
-  // Oferta de lançamento: o mesmo preço do site comercial. Não soma com o cupom:
-  // vale o maior dos dois, e o empate fica com o lançamento (regra da
-  // create-checkout-prod e da create-renewal-prod). Quem cobra é o servidor.
+  // Oferta de lançamento: o mesmo preço do site comercial. O cupom soma: entra em
+  // cima do preço de lançamento (create-checkout-prod v9 e create-renewal-prod
+  // v6, desde 07/12/2026). Quem cobra é o servidor.
   const { data: oferta } = useOfertaLancamento(open);
   const pctOferta = percentualDaOferta(oferta);
-  function descontoDo(planCode: string): { percent: number; fonte: "lancamento" | "cupom" } | null {
-    const pctCupom = cupomVale(planCode) ? (cupom!.discount_percent ?? null) : null;
-    if (pctOferta !== null && pctOferta >= (pctCupom ?? 0)) {
-      return { percent: pctOferta, fonte: "lancamento" };
-    }
-    return pctCupom !== null ? { percent: pctCupom, fonte: "cupom" } : null;
-  }
-  const cupomPerdeParaOferta = !!cupom && pctOferta !== null && pctOferta >= cupom.discount_percent;
+  const pctCupomDo = (planCode: string): number | null =>
+    cupomVale(planCode) ? (cupom!.discount_percent ?? null) : null;
 
   const emCheckout = pendente !== null;
 
@@ -269,19 +265,27 @@ export function PlanPickerDialog({
                     (() => {
                       // Como no site: o desconto sai do TOTAL do ciclo e só depois
                       // divide por 12, senão o centavo do card e o da cobrança divergem.
-                      const desconto = descontoDo(plano.code);
-                      const cobrado = desconto ? aplicarDesconto(preco, desconto.percent) : preco;
+                      const pctCupom = pctCupomDo(plano.code);
+                      const cobrado = aplicarDescontos(preco, pctOferta, pctCupom);
                       const meses = cycle === "annual" ? 12 : 1;
                       return (
                         <div>
-                          {desconto && (
+                          {(pctOferta !== null || pctCupom !== null) && (
                             <p className="flex items-center gap-2 text-xs">
                               <span className="text-muted-foreground line-through">
                                 {emReais(preco / meses)}
                               </span>
-                              <span className="rounded-sm bg-success/15 px-1.5 py-0.5 font-semibold text-success">
-                                -{desconto.percent}%
-                              </span>
+                              {[pctOferta, pctCupom].map(
+                                (pct, i) =>
+                                  pct !== null && (
+                                    <span
+                                      key={i}
+                                      className="rounded-sm bg-success/15 px-1.5 py-0.5 font-semibold text-success"
+                                    >
+                                      -{pct}%
+                                    </span>
+                                  ),
+                              )}
                             </p>
                           )}
                           <p className="text-xl font-semibold">
@@ -293,14 +297,14 @@ export function PlanPickerDialog({
                               cobrado {emReais(cobrado)}/ano
                             </p>
                           )}
-                          {desconto?.fonte === "lancamento" && (
+                          {pctOferta !== null && (
                             <p className="text-xs font-medium text-primary">
                               {rotuloDaOferta(oferta!)}
                             </p>
                           )}
-                          {desconto?.fonte === "cupom" && (
+                          {pctCupom !== null && (
                             <p className="text-xs text-primary">
-                              cupom {cupom!.code} · {desconto.percent}% OFF
+                              {pctOferta !== null ? "+ " : ""}cupom {cupom!.code} · {pctCupom}% OFF
                             </p>
                           )}
                         </div>
@@ -348,33 +352,30 @@ export function PlanPickerDialog({
           </div>
         )}
 
-        {oferta &&
-          pctOferta !== null &&
-          (planos ?? []).some((p) => descontoDo(p.code)?.fonte === "lancamento") && (
-            <p className="text-xs text-muted-foreground">
-              Preço de lançamento:{" "}
-              {oferta.discount_months === null || cycle === "annual"
-                ? `${pctOferta}% de desconto nesta cobrança.`
-                : `${pctOferta}% de desconto nas primeiras ${oferta.discount_months} cobranças; depois o valor volta ao de tabela.`}
-            </p>
-          )}
+        {oferta && pctOferta !== null && (planos ?? []).length > 0 && (
+          <p className="text-xs text-muted-foreground">
+            Preço de lançamento:{" "}
+            {oferta.discount_months === null || cycle === "annual"
+              ? `${pctOferta}% de desconto nesta cobrança.`
+              : `${pctOferta}% de desconto nas primeiras ${oferta.discount_months} cobranças; depois ${cupom ? "esse desconto sai" : "o valor volta ao de tabela"}.`}
+          </p>
+        )}
 
-        {cupom &&
-          (cupomPerdeParaOferta ? (
-            <p className="text-xs text-muted-foreground">
-              Cupom <span className="font-mono">{cupom.code}</span>: o preço de lançamento já dá um
-              desconto igual ou maior, então ele vale no lugar do cupom. Os descontos não se somam,
-              e o cupom continua guardado na conta.
-            </p>
-          ) : (
-            <p className="text-xs text-muted-foreground">
-              Cupom <span className="font-mono">{cupom.code}</span>:{" "}
-              {cupom.discount_months === null || cycle === "annual"
+        {cupom && (
+          <p className="text-xs text-muted-foreground">
+            Cupom <span className="font-mono">{cupom.code}</span>: {cupom.discount_percent}% de
+            desconto
+            {pctOferta !== null ? " a mais, em cima do preço de lançamento," : ""}{" "}
+            {cupom.discount_months === null
+              ? cycle === "annual"
+                ? "nesta cobrança."
+                : "em todas as cobranças."
+              : cycle === "annual"
                 ? // No anual a cobrança é única — o prazo em meses não tem onde valer.
-                  `${cupom.discount_percent}% de desconto nesta cobrança.`
-                : `${cupom.discount_percent}% de desconto nas primeiras ${cupom.discount_months} cobranças; depois o valor volta ao normal.`}
-            </p>
-          ))}
+                  "nesta cobrança."
+                : `nas primeiras ${cupom.discount_months} cobranças.`}
+          </p>
+        )}
 
         <p className="text-xs text-muted-foreground">
           Precisa de mais?{" "}

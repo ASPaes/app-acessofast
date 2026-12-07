@@ -29,6 +29,14 @@ export type Novidade = {
 
 export const NOVIDADES: Novidade[] = [
   {
+    data: "2026-12-07",
+    tipo: "correcao",
+    titulo: "Cupom agora soma com o preço de lançamento",
+    descricao:
+      "O desconto do cupom passa a entrar em cima do preço de lançamento, tanto no site quanto ao contratar pelo painel (Financeiro, Escolha seu plano). Antes valia só o maior dos dois, e um cupom menor que o desconto de lançamento não mudava o valor. A tela de planos já mostra o preço com os dois descontos.",
+    para: "admin",
+  },
+  {
     data: "2026-12-03",
     tipo: "correcao",
     titulo: "Versão do agente: Mac separado do Windows",
