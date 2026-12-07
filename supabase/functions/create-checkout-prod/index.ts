@@ -1,5 +1,25 @@
-// AcessoFast — create-checkout-prod (v9)
+// AcessoFast — create-checkout-prod (v10)
 // PRODUCAO. verify_jwt = FALSE: chamado pelo site comercial (visitante anonimo).
+//
+// v10 (07/12/2026) — CNPJ de conta que ja existe vai para ela:
+//   O Pedro, da Digi Office, assinou o Scale mensal por aqui com um e-mail que nao
+//   e usuario da conta (06/12). A v8 so olha o e-mail, entao a cobranca nasceu
+//   como conta NOVA; no pagamento o webhook tentaria criar outra empresa com o
+//   mesmo CNPJ (tenants_cnpj_key recusa: cliente cobrado e sem plano).
+//   Decisao do Ryan: mesmo CNPJ = a compra vai para a conta que ja existe.
+//   - `document` agora e aceito sem voucher (o site pede o CNPJ, opcional).
+//     Informado, tem que ser valido; com voucher continua obrigatorio.
+//   - conta_por_cnpj (migration 20261207130000) diz se a conta pode receber a
+//     compra, pela mesma regra do webhook: ativa, nao isenta e sem plano pago
+//     agora (teste, gratis, creditos ou suspensa). Pode: a intencao nasce com o
+//     tenant_id dela e o webhook aplica o plano ali (passo 9, como a renovacao do
+//     painel); a resposta leva conta_existente: true e o site explica antes do
+//     pagamento. Conta pagando plano: 409 cnpj_has_active_plan (troca de plano e
+//     pelo painel). Isenta ou inativa: 409 cnpj_account_needs_support.
+//   - Com a conta achada pelo CNPJ, o e-mail cadastrado (v8) nao barra mais: a
+//     compra nao depende dele.
+//   Quem nao informa o CNPJ aqui e digita o da empresa no Asaas cai na mesma
+//   regra no webhook (vincular_intencao_ao_admin tambem casa pelo CNPJ).
 //
 // v9 (07/12/2026) — voucher SOMA com o preco de lancamento:
 //   Ate a v8 valia so o maior dos dois (regra da v5). Com o lancamento em 30%,
@@ -231,13 +251,19 @@ Deno.serve(async (req) => {
   if (!SELF_SERVE_PLANS.includes(plan_code))
     return j({ error: "plan_not_self_serve", detail: "Enterprise e venda assistida." }, 400);
 
-  // (v4) So exigimos documento quando ha voucher. Sem voucher o funil pago
-  // continua sem pedir nada a mais — quem coleta e o checkout do Asaas.
+  // (v4) Com voucher o documento e obrigatorio: o doc_hash impede a mesma empresa
+  // de usar o mesmo voucher duas vezes.
+  // (v10) Sem voucher ele e opcional (serve para achar a conta que ja existe), mas,
+  // se veio, tem que ser valido.
+  if (promo_code && !HMAC_KEY) {
+    console.error("TRIAL_DOC_HMAC_KEY ausente");
+    return j({ error: "server_misconfig" }, 500);
+  }
+  if (promo_code && !doc) return j({ error: "document_required_for_promo" }, 400);
   let doc_type = null;
-  if (promo_code) {
-    if (!HMAC_KEY) { console.error("TRIAL_DOC_HMAC_KEY ausente"); return j({ error: "server_misconfig" }, 500); }
+  if (doc) {
     doc_type = doc.length === 11 ? "cpf" : doc.length === 14 ? "cnpj" : null;
-    if (!doc_type) return j({ error: "document_required_for_promo" }, 400);
+    if (!doc_type) return j({ error: "invalid_document" }, 400);
     if (doc_type === "cpf" && !cpfValido(doc)) return j({ error: "invalid_document" }, 400);
     if (doc_type === "cnpj" && !cnpjValido(doc)) return j({ error: "invalid_document" }, 400);
   }
@@ -250,20 +276,50 @@ Deno.serve(async (req) => {
   if (!(await rlAllows(db, "cc:em:" + admin_email, RL_EMAIL_LIMIT, RL_WINDOW)))
     return j({ error: "rate_limited" }, 429);
 
+  // (v10) CNPJ de uma conta que ja existe: a compra vai para ela. Depois do rate
+  // limit, porque a resposta revela que o CNPJ tem conta.
+  let conta_existente = null;
+  if (doc_type === "cnpj") {
+    const { data: cc, error: ccErr } = await db.rpc("conta_por_cnpj", { p_cnpj: doc });
+    if (ccErr) {
+      // Sem saber se a conta existe, abrir como conta nova arriscaria cobrar e
+      // nao entregar (o CNPJ e unico entre as contas).
+      console.error("conta_por_cnpj failed:", ccErr.message);
+      return j({ error: "db_error", detail: ccErr.message }, 500);
+    }
+    const motivo = cc?.motivo ?? "sem_conta";
+    if (motivo === "elegivel") {
+      conta_existente = cc.tenant_id;
+    } else if (motivo === "conta_pagante") {
+      return j({
+        error: "cnpj_has_active_plan",
+        detail: "Este CNPJ ja tem um plano ativo. Para trocar de plano, entre no painel.",
+      }, 409);
+    } else if (motivo !== "sem_conta") {
+      return j({
+        error: "cnpj_account_needs_support",
+        detail: "Este CNPJ ja tem conta no AcessoFast. Fale com o suporte para contratar.",
+      }, 409);
+    }
+  }
+
   // (v8) Quem ja tem conta contrata pelo painel. Depois do rate limit, porque a
   // resposta revela que o e-mail e cadastrado (o teste gratis ja revela o mesmo).
-  const { data: jaTemConta, error: emailErr } = await db.rpc("email_ja_cadastrado", {
-    p_email: admin_email,
-  });
-  if (emailErr) {
-    console.error("email_ja_cadastrado failed:", emailErr.message);
-    return j({ error: "db_error", detail: emailErr.message }, 500);
-  }
-  if (jaTemConta === true) {
-    return j({
-      error: "email_already_registered",
-      detail: "Este e-mail ja tem conta. Entre no painel para contratar ou renovar o plano.",
-    }, 409);
+  // (v10) Com a conta achada pelo CNPJ a compra nao depende do e-mail.
+  if (!conta_existente) {
+    const { data: jaTemConta, error: emailErr } = await db.rpc("email_ja_cadastrado", {
+      p_email: admin_email,
+    });
+    if (emailErr) {
+      console.error("email_ja_cadastrado failed:", emailErr.message);
+      return j({ error: "db_error", detail: emailErr.message }, 500);
+    }
+    if (jaTemConta === true) {
+      return j({
+        error: "email_already_registered",
+        detail: "Este e-mail ja tem conta. Entre no painel para contratar ou renovar o plano.",
+      }, 409);
+    }
   }
 
   const { data: plan, error: planErr } = await db
@@ -350,6 +406,8 @@ Deno.serve(async (req) => {
       // Mesma regra do start-trial-prod: o CNPJ (identificador de empresa) e
       // gravado; o CPF nunca — dele so existe o HMAC.
       cnpj: doc_type === "cnpj" ? doc : null,
+      // (v10) Com tenant_id o webhook aplica o plano nessa conta (passo 9).
+      tenant_id: conta_existente,
       status: "pending", environment: ENV,
     })
     .select("id").single();
@@ -475,6 +533,9 @@ Deno.serve(async (req) => {
     ok: true,
     intent_id: intent.id,
     checkout_url: ASAAS_CHECKOUT_BASE + body.id,
+    // (v10) A compra vai para a conta que ja tem este CNPJ; o site explica isso
+    // antes de mandar para o pagamento.
+    conta_existente: conta_existente !== null,
     promo_code: promo_code || null,
     amount_cents,
     full_amount_cents: full_cents,

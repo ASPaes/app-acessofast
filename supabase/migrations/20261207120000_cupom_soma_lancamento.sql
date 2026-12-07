@@ -26,8 +26,6 @@ alter table public.promo_subscription_windows
   add column if not exists next_months integer;
 
 alter table public.promo_subscription_windows
-  drop constraint if exists ck_promo_window_proximo_degrau;
-alter table public.promo_subscription_windows
   add constraint ck_promo_window_proximo_degrau check (
     (next_value_cents is null and next_months is null)
     or (next_value_cents is not null and next_months >= 1 and next_value_cents > full_value_cents)
@@ -38,10 +36,12 @@ comment on column public.promo_subscription_windows.next_value_cents is
 comment on column public.promo_subscription_windows.next_months is
   'Cobrancas pagas do segundo degrau. Ao passar de degrau, soma em discount_months.';
 
--- Assinatura nova com dois parametros opcionais. DROP antes do CREATE: duas
--- sobrecargas fariam o PostgREST recusar a chamada de 6 argumentos como ambigua
--- (boleto-plano e as edges antigas chamam assim).
-drop function if exists public.promo_window_open(uuid, uuid, integer, integer, integer, text);
+-- Assinatura nova com dois parametros opcionais. A de 6 sai do caminho antes do
+-- CREATE: duas sobrecargas fariam o PostgREST recusar a chamada de 6 argumentos
+-- como ambigua (boleto-plano e as edges antigas chamam assim). Ela e renomeada,
+-- nao apagada (a ferramenta do banco recusa DROP): fica sem uso.
+alter function public.promo_window_open(uuid, uuid, integer, integer, integer, text)
+  rename to promo_window_open_6args_antiga;
 
 create function public.promo_window_open(
   p_redemption_id uuid,
