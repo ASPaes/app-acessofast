@@ -116,7 +116,9 @@ gratuito e crédito. A integração não duplicou nenhuma regra de cobrança.
 ## O contrato da API
 
 A direção da integração é **push**: o DoctorSaaS chama o AcessoFast, com uma chave que o
-AcessoFast emitiu. Não lemos o banco dele, e ele não guarda credencial nossa de leitura.
+AcessoFast emitiu. Não lemos o banco dele. A chave lê de volta só uma coisa, as métricas
+de atendimento, e só quando o administrador da empresa liga isso em Integrações (ver
+**Métricas**, mais abaixo).
 
 ### A chave é o vínculo, não só a credencial
 
@@ -219,6 +221,155 @@ O mesmo vale no `vincular_conversa`: quando o CNPJ bate exato e o nome difere, c
 na hora, sem esperar o próximo lote. Se a correção colidir, ela é ignorada e o vínculo
 acontece assim mesmo — ficar sem vincular por causa de grafia devolveria o técnico para a
 escolha manual, que é o problema maior.
+
+---
+
+## Métricas
+
+Duas ações de leitura, com a mesma chave e o mesmo endpoint. Servem para o DoctorSaaS
+mostrar o atendimento remoto da empresa e recortar do jeito dele.
+
+### Antes de tudo: a empresa precisa liberar
+
+Em Integrações → **Métricas no DoctorSaaS** (`integration_settings.share_metrics`). Vem
+**desligado**. Desligado, as duas ações respondem:
+
+```json
+403 { "error": "metricas_desligadas", "detalhe": "…" }
+```
+
+O motivo do padrão: a chave foi gerada para abrir acesso remoto da conversa. Mandar a
+atividade dos técnicos para outro sistema é outra decisão, e quem a toma é o administrador
+da conta, não a integração. Desligar corta a leitura na chamada seguinte, sem revogar a
+chave: as conversas continuam funcionando.
+
+`500 falha_ao_ler_configuracao` quase sempre quer dizer que a migration
+`20261208120000_doctorsaas_metricas` ainda não foi aplicada.
+
+### `metricas` — os números de Operação do painel
+
+```json
+{ "acao": "metricas", "dias": 30, "partes": ["resumo", "por_dia", "por_tecnico", "por_dispositivo"] }
+```
+
+- `dias`: de 1 a 180, padrão 30. São **dias de calendário em Brasília, contando hoje** — a
+  mesma janela do painel. 180 é a retenção padrão do histórico; pedir mais devolveria zeros
+  com cara de dado.
+- `partes`: opcional, padrão todas. Parte desconhecida → `400 partes_invalido`.
+
+Os números vêm **das mesmas funções que o painel chama** (`ops_resumo`, `ops_por_dia`,
+`ops_por_tecnico`, `ops_por_dispositivo`). Não há conta duplicada para a integração: se o
+DoctorSaaS e o Dashboard mostrarem números diferentes para o mesmo período, a diferença
+está na janela de tempo, não na fórmula.
+
+```json
+{
+  "ok": true, "dias": 30, "fuso": "America/Sao_Paulo", "gerado_em": "2026-12-08T14:00:00.000Z",
+  "resumo": {
+    "acessos": 412, "acessos_anterior": 380, "em_andamento": 2, "horas": 96.4,
+    "duracao_media_s": 842, "duracao_mediana_s": 510, "duracao_p90_s": 2100,
+    "tecnicos": 6, "dispositivos_acessados": 188, "dispositivos_novos": 14,
+    "dispositivos_ativos": 41, "clientes_atendidos": 57, "fora_horario": 33,
+    "pico_simultaneo": 4, "limite_plano": 3, "reacessos_24h": 61
+  },
+  "por_dia":         [ { "dia": "2026-12-08", "acessos": 18, "horas": 3.2, "tecnicos": 4, "dispositivos": 15 } ],
+  "por_tecnico":     [ { "tecnico": "Ana", "acessos": 120, "horas": 30.1, "duracao_media_s": 903,
+                         "dispositivos": 70, "clientes": 25, "fora_horario": 9, "ultimo": "…" } ],
+  "por_dispositivo": [ { "dispositivo": "RECEPCAO-01", "rustdesk_id": "123456789", "cliente": "…",
+                         "acessos": 9, "horas": 2.5, "tecnicos": 2, "reacessos": 3, "ultimo": "…" } ]
+}
+```
+
+O que cada campo do `resumo` quer dizer é o que a tela de Operação explica no ícone de cada
+cartão. Os que mais confundem:
+
+- `acessos_anterior`: o mesmo número de `dias` imediatamente antes da janela, para
+  comparação.
+- `fora_horario`: começou antes das 8h, das 18h em diante ou no fim de semana (Brasília).
+  Não é o horário de acesso configurado pela empresa.
+- `reacessos_24h`: atendimento que começou até 24 h depois do anterior **na mesma
+  máquina**. É o sinal mais próximo de "não resolveu da primeira vez" que os dados
+  sustentam, e não mais que isso.
+- `limite_plano`: sessões simultâneas por técnico que o plano permite, para comparar com
+  `pico_simultaneo`.
+- `dispositivos_ativos`: máquinas vistas nos últimos 5 minutos. É foto de agora, não do
+  período — muda a cada chamada mesmo com `dias` igual.
+- `por_tecnico.tecnico` = `"Fora do painel"` quando o acesso foi aberto direto pelo
+  executável, sem usuário a quem atribuir.
+
+Não há nota nem ranking de produtividade, de propósito: os dados medem tempo conectado,
+não trabalho feito.
+
+`por_dispositivo` pode passar de mil linhas. A API pagina por dentro e devolve tudo. Acima
+de 20 mil linhas a lista é cortada e a resposta traz `"truncado": { "por_dispositivo": true }`.
+
+### `atendimentos` — a lista linha a linha
+
+Para o DoctorSaaS guardar a própria cópia e cruzar com o que quiser.
+
+```json
+{ "acao": "atendimentos", "de": "2026-11-01T00:00:00-03:00", "ate": "2026-12-01T00:00:00-03:00",
+  "limite": 500, "depois": "<proximo da página anterior>" }
+```
+
+- `de`: ISO 8601, padrão 30 dias atrás. `ate`: opcional, exclusivo. Filtram pelo **início**
+  do atendimento.
+- `limite`: de 1 a 500, padrão 200.
+- `depois`: o `proximo` da página anterior. Mantenha os mesmos `de` e `ate` em todas as
+  páginas da mesma leitura.
+
+```json
+{
+  "ok": true,
+  "atendimentos": [
+    {
+      "id": "…", "inicio": "2026-12-08T13:02:11.482913+00:00", "fim": "…", "duracao_s": 754,
+      "status": "ended", "ultimo_sinal": "…",
+      "origem": "painel", "fora_horario_comercial": false, "barrado_horario_acesso": false,
+      "tecnico":     { "id": "…", "nome": "Ana", "email": "ana@…" },
+      "dispositivo": { "id": "…", "rustdesk_id": "123456789", "apelido": "RECEPCAO-01" },
+      "cliente":     { "id": "…", "nome": "…", "documento": "12345678000199" }
+    }
+  ],
+  "proximo": "WyIyMDI2LTEy…"
+}
+```
+
+- `proximo: null` = acabou. Página cheia sempre traz `proximo`; se ela era exatamente a
+  última, a chamada seguinte volta vazia. Custa uma chamada, nunca uma linha.
+- A paginação é por (início, id), não por posição: atendimento novo entrando no meio da
+  leitura não empurra as páginas nem faz pular linha.
+- `origem`: `painel` (pedido de acesso do painel ou do app) ou `externo` (aberto direto pelo
+  ID, fora do painel). `tecnico` é `null` quando não há usuário a quem atribuir.
+- `barrado_horario_acesso`: barrado ou derrubado pelo horário de acesso da empresa.
+- `status`: `active`, `ended` ou `failed`. `active` com `ultimo_sinal` de mais de 90 s
+  atrás é sessão fantasma: o painel não conta como em andamento.
+- **Fica de fora, de propósito:** o IP do técnico e as notas livres do registro.
+
+### Como manter a cópia em dia
+
+Atendimento muda depois de criado: nasce `active`, sem `fim` e sem `duracao_s`, e fecha
+depois. Então ler só "o que é novo desde a última vez" deixa registros abertos para
+sempre. A receita:
+
+1. Primeira carga: `de` = até onde se quer de histórico (no máximo a retenção, abaixo).
+2. Depois, a cada rodada: `de` = o mais antigo entre (a) o início do atendimento mais
+   antigo que ainda estava `active` na cópia e (b) 24 h atrás. Grava por `id` (upsert).
+
+**Retenção:** o AcessoFast apaga o histórico de atendimento depois de 180 dias (o padrão;
+cada empresa pode mudar). Quem quiser mais tempo precisa da própria cópia, porque
+consultar depois não traz de volta o que já foi apagado.
+
+### O que as métricas ainda não fazem: atendimento por conversa
+
+Hoje nenhum atendimento sabe de qual conversa do DoctorSaaS saiu. A janelinha chama o
+`connect-device` só com o computador, e o vínculo grava só conversa → cliente. Dá para
+cruzar por **cliente** (`cliente.documento` contra o CNPJ da conversa), mas não "este
+acesso foi desta conversa".
+
+Para chegar lá, a janelinha passaria o `conv` ao `connect-device`, que o gravaria no
+registro do atendimento. Isso mexe na função que decide cobrança e quota, e por isso ficou
+para um passo separado.
 
 ---
 
