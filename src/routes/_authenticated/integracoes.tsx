@@ -127,7 +127,7 @@ function IntegracoesPage() {
     },
   });
 
-  // Linha ausente vale o padrao: nao reativa. Por isso `?? false` em vez de
+  // Linha ausente vale o padrao: tudo desligado. Por isso `?? false` em vez de
   // esperar a tabela ter uma linha por empresa.
   const config = useQuery({
     enabled: podeEmitir,
@@ -135,37 +135,49 @@ function IntegracoesPage() {
     queryFn: async () => {
       const { data, error } = await supabase
         .from("integration_settings")
-        .select("reactivate_on_sync")
+        .select("reactivate_on_sync, share_metrics")
         .eq("provider", "doctorsaas")
         .maybeSingle();
       if (error) throw error;
-      return data?.reactivate_on_sync ?? false;
+      return {
+        reactivate_on_sync: data?.reactivate_on_sync ?? false,
+        share_metrics: data?.share_metrics ?? false,
+      };
     },
   });
 
+  // O upsert manda SO a coluna mexida: no conflito o PostgREST atualiza apenas o
+  // que veio, entao ligar uma chave nao reescreve a outra com valor velho.
+  type ConfigCampo = "reactivate_on_sync" | "share_metrics";
   const salvarConfig = useMutation({
-    mutationFn: async (valor: boolean) => {
+    mutationFn: async ({ campo, valor }: { campo: ConfigCampo; valor: boolean }) => {
       const tenantId = me.data?.tenant_id;
       if (!tenantId) throw new Error("Sua conta não está vinculada a uma empresa.");
       const { error } = await supabase.from("integration_settings").upsert(
         {
           tenant_id: tenantId,
           provider: "doctorsaas",
-          reactivate_on_sync: valor,
+          ...(campo === "share_metrics" ? { share_metrics: valor } : { reactivate_on_sync: valor }),
           updated_at: new Date().toISOString(),
           updated_by: me.data?.id ?? null,
         },
         { onConflict: "tenant_id,provider" },
       );
       if (error) throw error;
-      return valor;
+      return { campo, valor };
     },
-    onSuccess: async (valor) => {
-      toast.success(
-        valor
-          ? "A sincronização passa a reativar clientes que voltarem na lista do DoctorSaaS."
-          : "Cliente desativado aqui continua desativado, mesmo que volte na lista do DoctorSaaS.",
-      );
+    onSuccess: async ({ campo, valor }) => {
+      const mensagens: Record<ConfigCampo, [string, string]> = {
+        reactivate_on_sync: [
+          "A sincronização passa a reativar clientes que voltarem na lista do DoctorSaaS.",
+          "Cliente desativado aqui continua desativado, mesmo que volte na lista do DoctorSaaS.",
+        ],
+        share_metrics: [
+          "O DoctorSaaS passa a ler as métricas de atendimento desta empresa.",
+          "O DoctorSaaS deixa de ler as métricas. A chave continua valendo para as conversas.",
+        ],
+      };
+      toast.success(mensagens[campo][valor ? 0 : 1]);
       await queryClient.invalidateQueries({ queryKey: ["integration_settings"] });
     },
     onError: (e: unknown) => {
@@ -363,16 +375,51 @@ function IntegracoesPage() {
                 Reativar cliente que voltar na lista
               </Label>
               <p className="text-xs text-muted-foreground">
-                {config.data
+                {config.data?.reactivate_on_sync
                   ? "Ligado: a lista do DoctorSaaS manda. Cliente desativado aqui volta a ficar ativo se reaparecer lá."
                   : "Desligado: o AcessoFast manda. Quem foi desativado aqui continua desativado, e a importação apenas avisa que ele veio na lista."}
               </p>
             </div>
             <Switch
               id="reativar"
-              checked={config.data ?? false}
+              checked={config.data?.reactivate_on_sync ?? false}
               disabled={config.isPending || salvarConfig.isPending}
-              onCheckedChange={(v) => salvarConfig.mutate(v)}
+              onCheckedChange={(v) =>
+                salvarConfig.mutate({ campo: "reactivate_on_sync", valor: v })
+              }
+            />
+          </div>
+        </CardContent>
+      </Card>
+
+      {/* Leitura pelo parceiro. Desligado por padrao: a chave foi gerada para
+          abrir acesso da conversa, e mandar a atividade dos tecnicos para fora e
+          outra decisao, de quem administra a conta. */}
+      <Card>
+        <CardHeader>
+          <CardTitle className="text-base">Métricas no DoctorSaaS</CardTitle>
+          <CardDescription>
+            Os mesmos números de Operação do Dashboard — acessos, horas, técnicos, computadores — e
+            a lista de atendimentos, para ver e cruzar no DoctorSaaS.
+          </CardDescription>
+        </CardHeader>
+        <CardContent>
+          <div className="flex items-start justify-between gap-4 rounded-md border border-border/60 p-3">
+            <div className="space-y-1">
+              <Label htmlFor="metricas" className="text-sm font-medium">
+                Liberar métricas para o DoctorSaaS
+              </Label>
+              <p className="text-xs text-muted-foreground">
+                {config.data?.share_metrics
+                  ? "Ligado: com a chave desta empresa, o DoctorSaaS lê os atendimentos com técnico, computador, cliente e duração. O IP do técnico não vai."
+                  : "Desligado: nenhuma métrica sai daqui. A chave continua servindo só para as conversas."}
+              </p>
+            </div>
+            <Switch
+              id="metricas"
+              checked={config.data?.share_metrics ?? false}
+              disabled={config.isPending || salvarConfig.isPending}
+              onCheckedChange={(v) => salvarConfig.mutate({ campo: "share_metrics", valor: v })}
             />
           </div>
         </CardContent>

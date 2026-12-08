@@ -1129,6 +1129,7 @@ export type Database = {
         Row: {
           provider: string
           reactivate_on_sync: boolean
+          share_metrics: boolean
           tenant_id: string
           updated_at: string
           updated_by: string | null
@@ -1136,6 +1137,7 @@ export type Database = {
         Insert: {
           provider?: string
           reactivate_on_sync?: boolean
+          share_metrics?: boolean
           tenant_id: string
           updated_at?: string
           updated_by?: string | null
@@ -1143,6 +1145,7 @@ export type Database = {
         Update: {
           provider?: string
           reactivate_on_sync?: boolean
+          share_metrics?: boolean
           tenant_id?: string
           updated_at?: string
           updated_by?: string | null
@@ -2747,6 +2750,36 @@ export type Database = {
           telefone: string | null
           tem_senha: boolean
           vendas: number
+        }[]
+      }
+      integracao_atendimentos: {
+        Args: {
+          p_apos_id?: string
+          p_apos_inicio?: string
+          p_ate?: string
+          p_de: string
+          p_limite?: number
+          p_tenant: string
+        }
+        Returns: {
+          barrado_horario_acesso: boolean
+          cliente_documento: string
+          cliente_id: string
+          cliente_nome: string
+          dispositivo_apelido: string
+          dispositivo_id: string
+          duracao_s: number
+          fim: string
+          fora_horario_comercial: boolean
+          id: string
+          inicio: string
+          origem: string
+          rustdesk_id: string
+          status: string
+          tecnico_email: string
+          tecnico_id: string
+          tecnico_nome: string
+          ultimo_sinal: string
         }[]
       }
       launch_offer_status: {

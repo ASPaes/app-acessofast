@@ -15,7 +15,7 @@
 // autenticacao daqui e a chave, e o JWT do Supabase exigiria uma sessao que o
 // DoctorSaaS nao tem nem deve ter.
 //
-// DUAS ACOES
+// QUATRO ACOES
 //   vincular_conversa     de quem e esta conversa. Casa o CNPJ, cria o cliente
 //                         se faltar, grava o vinculo. E o que faz a tela de
 //                         escolher cliente sumir. Com "criar": false vira
@@ -26,6 +26,13 @@
 //                         exato — nome nunca casa nada, so e escrito.
 //                         Cliente desativado depende de configuracao da empresa
 //                         (integration_settings.reactivate_on_sync).
+//   metricas              os numeros de Operacao do painel (resumo, por dia,
+//                         por tecnico, por computador), das MESMAS funcoes
+//                         ops_* que o painel chama. Mesmo numero nos dois lados.
+//   atendimentos          a lista crua, paginada por cursor, para o parceiro
+//                         guardar e recortar do jeito dele.
+//                         As duas de leitura so respondem com a empresa tendo
+//                         ligado em Integracoes (integration_settings.share_metrics).
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 
 const CORS = {
@@ -68,6 +75,97 @@ function motivoDoErro(e: { code?: string; message?: string }): string {
 }
 
 type EmpresaEntrada = { nome?: string; cnpj?: string; telefone?: string };
+
+// --- leitura de metricas ----------------------------------------------------
+
+// Mesmo teto de periodo da retencao padrao de connection_logs (180 dias): pedir
+// mais que isso devolveria zeros que parecem dado.
+const MAX_DIAS = 180;
+const MAX_LIMITE_ATENDIMENTOS = 500;
+const PARTES_METRICAS = ["resumo", "por_dia", "por_tecnico", "por_dispositivo"] as const;
+type ParteMetrica = (typeof PARTES_METRICAS)[number];
+
+function inteiroEntre(v: unknown, min: number, max: number, padrao: number): number {
+  const n = Math.trunc(Number(v));
+  if (v === undefined || v === null || v === "" || !Number.isFinite(n)) return padrao;
+  return Math.min(max, Math.max(min, n));
+}
+
+// undefined = nao veio; null = veio e nao e data. A diferenca vira 400 em vez
+// de cair calada no padrao — periodo errado lido como "ultimos 30 dias" e o
+// tipo de engano que so aparece no relatorio de alguem.
+function lerData(v: unknown): Date | null | undefined {
+  if (v === undefined || v === null || v === "") return undefined;
+  const d = new Date(String(v));
+  return Number.isNaN(d.getTime()) ? null : d;
+}
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+// Cursor opaco para o parceiro: e so (inicio, id) do ultimo atendimento da
+// pagina. Opaco para ninguem montar um na mao e depender do formato.
+function codificarCursor(inicio: string, id: string): string {
+  return btoa(JSON.stringify([inicio, id]))
+    .replace(/\+/g, "-")
+    .replace(/\//g, "_")
+    .replace(/=+$/, "");
+}
+
+function decodificarCursor(v: string): { inicio: string; id: string } | null {
+  try {
+    const b64 = v.replace(/-/g, "+").replace(/_/g, "/");
+    const [inicio, id] = JSON.parse(atob(b64 + "=".repeat((4 - (b64.length % 4)) % 4)));
+    if (typeof inicio !== "string" || Number.isNaN(new Date(inicio).getTime())) return null;
+    if (typeof id !== "string" || !UUID_RE.test(id)) return null;
+    return { inicio, id };
+  } catch {
+    return null;
+  }
+}
+
+type LinhaAtendimento = {
+  id: string;
+  inicio: string;
+  fim: string | null;
+  duracao_s: number | null;
+  status: string;
+  ultimo_sinal: string | null;
+  origem: string;
+  fora_horario_comercial: boolean;
+  barrado_horario_acesso: boolean;
+  tecnico_id: string | null;
+  tecnico_nome: string | null;
+  tecnico_email: string | null;
+  dispositivo_id: string | null;
+  rustdesk_id: string;
+  dispositivo_apelido: string | null;
+  cliente_id: string | null;
+  cliente_nome: string | null;
+  cliente_documento: string | null;
+};
+
+function formatarAtendimento(l: LinhaAtendimento) {
+  return {
+    id: l.id,
+    inicio: l.inicio,
+    fim: l.fim,
+    duracao_s: l.duracao_s,
+    status: l.status,
+    ultimo_sinal: l.ultimo_sinal,
+    origem: l.origem,
+    fora_horario_comercial: l.fora_horario_comercial,
+    barrado_horario_acesso: l.barrado_horario_acesso,
+    // Sem tecnico = acesso aberto direto pelo executavel, fora do painel.
+    tecnico:
+      l.tecnico_id || l.tecnico_email
+        ? { id: l.tecnico_id, nome: l.tecnico_nome, email: l.tecnico_email }
+        : null,
+    dispositivo: { id: l.dispositivo_id, rustdesk_id: l.rustdesk_id, apelido: l.dispositivo_apelido },
+    cliente: l.cliente_id
+      ? { id: l.cliente_id, nome: l.cliente_nome, documento: l.cliente_documento }
+      : null,
+  };
+}
 
 Deno.serve(async (req) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: CORS });
@@ -361,8 +459,164 @@ Deno.serve(async (req) => {
       });
     }
 
+    // ------------------------------------------------------------------
+    // Leitura. A checagem do compartilhamento fica antes das duas acoes, num
+    // lugar so, para uma terceira acao de leitura nao nascer sem ela.
+    if (acao === "metricas" || acao === "atendimentos") {
+      const { data: cfg, error: cfgErr } = await admin
+        .from("integration_settings")
+        .select("share_metrics")
+        .eq("tenant_id", tenantId)
+        .eq("provider", "doctorsaas")
+        .maybeSingle();
+      // Erro aqui e quase sempre a migration que ainda nao subiu (coluna
+      // ausente). Responder "desligado" esconderia isso de quem esta testando.
+      if (cfgErr) {
+        console.error("doctorsaas_share_metrics", cfgErr.code, cfgErr.message);
+        return json({ error: "falha_ao_ler_configuracao" }, 500);
+      }
+      if (cfg?.share_metrics !== true) {
+        return json(
+          {
+            error: "metricas_desligadas",
+            detalhe:
+              "A empresa não liberou as métricas para o DoctorSaaS. Um administrador liga em Integrações, no painel do AcessoFast.",
+          },
+          403,
+        );
+      }
+    }
+
+    // ------------------------------------------------------------------
+    if (acao === "metricas") {
+      const dias = inteiroEntre(body?.dias, 1, MAX_DIAS, 30);
+
+      let partes: ParteMetrica[] = [...PARTES_METRICAS];
+      if (body?.partes !== undefined) {
+        const pedidas = Array.isArray(body.partes) ? body.partes.map(String) : null;
+        const validas =
+          pedidas !== null &&
+          pedidas.length > 0 &&
+          pedidas.every((p: string) => (PARTES_METRICAS as readonly string[]).includes(p));
+        if (!validas) return json({ error: "partes_invalido", aceitas: PARTES_METRICAS }, 400);
+        partes = PARTES_METRICAS.filter((p) => pedidas!.includes(p));
+      }
+
+      const args = { p_tenant: tenantId, p_dias: dias };
+
+      // Pagina pelo que VEIO, nao pelo tamanho pedido: se o teto de linhas da
+      // API for menor que a pagina, parar em "veio menos que pedi" cortaria a
+      // lista calado — o tropeco das listas de 1000 linhas do painel.
+      const TETO_LINHAS = 20000;
+      const todasAsLinhas = async (fn: string) => {
+        const linhas: unknown[] = [];
+        while (linhas.length < TETO_LINHAS) {
+          const { data, error } = await admin
+            .rpc(fn, args)
+            .range(linhas.length, linhas.length + 999);
+          if (error) throw new Error(`${fn}: ${error.code ?? "?"} ${error.message}`);
+          const pagina = (data ?? []) as unknown[];
+          if (pagina.length === 0) return { linhas, truncado: false };
+          linhas.push(...pagina);
+        }
+        // Bateu no teto: uma linha a mais diz se ha mesmo o que faltou.
+        const { data: sobra } = await admin.rpc(fn, args).range(TETO_LINHAS, TETO_LINHAS);
+        return {
+          linhas: linhas.slice(0, TETO_LINHAS),
+          truncado: ((sobra ?? []) as unknown[]).length > 0,
+        };
+      };
+
+      const resposta: Record<string, unknown> = {
+        ok: true,
+        dias,
+        // "dias" sao dias de calendario em Brasilia, contando hoje — a mesma
+        // janela do painel. Em UTC o fim do dia cai 3 horas antes.
+        fuso: "America/Sao_Paulo",
+        gerado_em: new Date().toISOString(),
+      };
+      const truncado: Record<string, boolean> = {};
+
+      try {
+        await Promise.all(
+          partes.map(async (p) => {
+            if (p === "resumo") {
+              // Agregado sem GROUP BY: sempre exatamente uma linha.
+              const { data, error } = await admin.rpc("ops_resumo", args).single();
+              if (error) throw new Error(`ops_resumo: ${error.code ?? "?"} ${error.message}`);
+              resposta.resumo = data;
+              return;
+            }
+            const r = await todasAsLinhas(`ops_${p}`);
+            resposta[p] = r.linhas;
+            if (r.truncado) truncado[p] = true;
+          }),
+        );
+      } catch (e) {
+        console.error("doctorsaas_metricas", String(e));
+        return json({ error: "falha_ao_ler_metricas" }, 500);
+      }
+
+      if (Object.keys(truncado).length > 0) resposta.truncado = truncado;
+      return json(resposta);
+    }
+
+    // ------------------------------------------------------------------
+    if (acao === "atendimentos") {
+      const de = lerData(body?.de);
+      const ate = lerData(body?.ate);
+      if (de === null || ate === null) {
+        return json(
+          { error: "data_invalida", detalhe: "Use ISO 8601, por exemplo 2026-12-01T00:00:00-03:00." },
+          400,
+        );
+      }
+      const desde = de ?? new Date(Date.now() - 30 * 24 * 60 * 60 * 1000);
+      if (ate && ate.getTime() <= desde.getTime()) {
+        return json({ error: "periodo_invalido", detalhe: "'ate' precisa ser depois de 'de'." }, 400);
+      }
+
+      let apos: { inicio: string; id: string } | null = null;
+      if (body?.depois !== undefined && body?.depois !== null && body?.depois !== "") {
+        apos = decodificarCursor(String(body.depois));
+        if (!apos) return json({ error: "cursor_invalido" }, 400);
+      }
+
+      const limite = inteiroEntre(body?.limite, 1, MAX_LIMITE_ATENDIMENTOS, 200);
+
+      const { data, error } = await admin.rpc("integracao_atendimentos", {
+        p_tenant: tenantId,
+        p_de: desde.toISOString(),
+        p_ate: ate ? ate.toISOString() : null,
+        // O inicio do cursor vai como o banco devolveu, em texto: passar por
+        // Date cortaria os microssegundos, e o atendimento do limite da pagina
+        // apareceria de novo na seguinte.
+        p_apos_inicio: apos?.inicio ?? null,
+        p_apos_id: apos?.id ?? null,
+        p_limite: limite,
+      });
+      if (error) {
+        console.error("doctorsaas_atendimentos", error.code, error.message);
+        return json({ error: "falha_ao_ler_atendimentos" }, 500);
+      }
+
+      const linhas = (data ?? []) as LinhaAtendimento[];
+      const ultima = linhas[linhas.length - 1];
+      return json({
+        ok: true,
+        atendimentos: linhas.map(formatarAtendimento),
+        // Pagina cheia = pode haver mais. Na ultima pagina exata, a proxima
+        // chamada volta vazia e com proximo null — custa uma chamada, nunca
+        // uma linha.
+        proximo: linhas.length === limite && ultima ? codificarCursor(ultima.inicio, ultima.id) : null,
+      });
+    }
+
     return json(
-      { error: "acao_desconhecida", acoes: ["vincular_conversa", "sincronizar_clientes"] },
+      {
+        error: "acao_desconhecida",
+        acoes: ["vincular_conversa", "sincronizar_clientes", "metricas", "atendimentos"],
+      },
       400,
     );
   } catch (e) {

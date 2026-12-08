@@ -29,6 +29,14 @@ export type Novidade = {
 
 export const NOVIDADES: Novidade[] = [
   {
+    data: "2026-12-08",
+    tipo: "novo",
+    titulo: "Métricas de atendimento no DoctorSaaS",
+    descricao:
+      "Em Integrações, o administrador pode liberar as métricas para o DoctorSaaS: os mesmos números de Operação do Dashboard (acessos, horas, técnicos, computadores) e a lista de atendimentos com técnico, computador, cliente e duração. Vem desligado, e desligar corta a leitura na hora. O IP do técnico não é enviado.",
+    para: "admin",
+  },
+  {
     data: "2026-12-07",
     tipo: "correcao",
     titulo: "Cupom agora soma com o preço de lançamento",
