@@ -66,7 +66,9 @@ export const Route = createFileRoute("/_authenticated/atualizacoes")({
 const RESUMO_KEY = ["atualizacoes-resumo"] as const;
 
 type Produto = "agente" | "app";
-type Versao = { versao: string; criada_em: string };
+// `mac`: a versão também tem a do Mac no catálogo. Liberar vale para Windows e Mac ao mesmo
+// tempo; sem a do Mac, os Macs ficam na versão em que estão (a lista é a do Windows).
+type Versao = { versao: string; criada_em: string; mac?: boolean };
 type Fatia = { versao: string | null; maquinas: number };
 type Fixada = { id: string; nome: string; fixada: string; atual: string | null };
 type ResumoProduto = {
@@ -226,6 +228,9 @@ function CartaoProduto({
   const idxAlvo = dados.versoes.findIndex((v) => v.versao === dados.alvo);
   const jaLiberada = !!escolhida && escolhida === dados.alvo;
   const voltando = idxAlvo >= 0 && idxEscolhida > idxAlvo;
+  const escolhidaTemMac = !!dados.versoes[idxEscolhida]?.mac;
+  // undefined: a liberada é antiga e saiu das 15 listadas; aí não dá para dizer.
+  const alvoTemMac = idxAlvo >= 0 ? !!dados.versoes[idxAlvo].mac : undefined;
 
   const liberar = useMutation({
     mutationFn: () =>
@@ -268,9 +273,16 @@ function CartaoProduto({
           <div className="flex flex-wrap items-center gap-2 text-sm">
             <span className="text-muted-foreground">Liberada para todas:</span>
             {dados.alvo ? (
-              <Badge variant="secondary" className="font-mono">
-                {dados.alvo}
-              </Badge>
+              <>
+                <Badge variant="secondary" className="font-mono">
+                  {dados.alvo}
+                </Badge>
+                {alvoTemMac !== undefined && (
+                  <span className="text-xs text-muted-foreground">
+                    {alvoTemMac ? "Windows e Mac" : "só Windows"}
+                  </span>
+                )}
+              </>
             ) : (
               <span>nenhuma (atualização automática desligada)</span>
             )}
@@ -354,6 +366,7 @@ function CartaoProduto({
                   <span className="font-mono">{v.versao}</span>
                   <span className="ml-2 text-xs text-muted-foreground">
                     {i === 0 ? "mais nova" : quando(v.criada_em)}
+                    {v.mac ? " · Windows e Mac" : " · só Windows"}
                     {v.versao === dados.alvo ? " · liberada" : ""}
                   </span>
                 </SelectItem>
@@ -387,7 +400,10 @@ function CartaoProduto({
             <AlertDialogDescription>
               Cada computador troca sozinho nos próximos minutos, sempre que ninguém estiver
               acessando ele. Hoje {total - naLiberada} de {total} computadores estão em outra
-              versão.
+              versão.{" "}
+              {escolhidaTemMac
+                ? "Vale para os computadores Windows e Mac."
+                : "Esta versão é só do Windows: os Macs continuam na versão em que estão."}
             </AlertDialogDescription>
           </AlertDialogHeader>
           {dados.fixadas.length + dados.empresas_fixadas > 0 && (
@@ -421,7 +437,12 @@ function CartaoProduto({
       </AlertDialog>
 
       {testar && escolhida && (
-        <DialogTestar produto={produto} versao={escolhida} onClose={() => setTestar(false)} />
+        <DialogTestar
+          produto={produto}
+          versao={escolhida}
+          temMac={escolhidaTemMac}
+          onClose={() => setTestar(false)}
+        />
       )}
     </Card>
   );
@@ -434,15 +455,21 @@ type Computador = {
   last_online: string | null;
   agent_version: string | null;
   client_version: string | null;
+  os: string | null;
 };
+
+// O mesmo critério do banco (testar_versao): sistema "macOS ..." é Mac.
+const ehMac = (c: Computador) => !!c.os && c.os.toLowerCase().startsWith("macos");
 
 function DialogTestar({
   produto,
   versao,
+  temMac,
   onClose,
 }: {
   produto: Produto;
   versao: string;
+  temMac: boolean;
   onClose: () => void;
 }) {
   const qc = useQueryClient();
@@ -455,7 +482,7 @@ function DialogTestar({
       const data = await buscarTodas((de, ate) =>
         supabase
           .from("address_book")
-          .select("id, alias, rustdesk_id, last_online, agent_version, client_version")
+          .select("id, alias, rustdesk_id, last_online, agent_version, client_version, os")
           .eq("is_active", true)
           .order("last_online", { ascending: false, nullsFirst: false })
           .order("id")
@@ -469,6 +496,7 @@ function DialogTestar({
     const limite = Date.now() - 3 * 60 * 1000;
     return (c: Computador) => !!c.last_online && new Date(c.last_online).getTime() > limite;
   }, []);
+  const macSemVersao = !!escolhido && ehMac(escolhido) && !temMac;
 
   const testar = useMutation({
     mutationFn: () =>
@@ -512,6 +540,11 @@ function DialogTestar({
                   className={`mr-2 h-2 w-2 shrink-0 rounded-full ${online(c) ? "bg-emerald-500" : "bg-muted-foreground/40"}`}
                 />
                 <span className="flex-1 truncate">{c.alias ?? c.rustdesk_id}</span>
+                {ehMac(c) && (
+                  <Badge variant="outline" className="mr-2 text-[10px]">
+                    Mac
+                  </Badge>
+                )}
                 <span className="font-mono text-xs text-muted-foreground">
                   {produto === "agente" ? c.agent_version : c.client_version}
                 </span>
@@ -523,11 +556,16 @@ function DialogTestar({
           <Button variant="outline" onClick={onClose} disabled={testar.isPending}>
             Cancelar
           </Button>
-          <Button disabled={!escolhido || testar.isPending} onClick={() => testar.mutate()}>
+          <Button
+            disabled={!escolhido || macSemVersao || testar.isPending}
+            onClick={() => testar.mutate()}
+          >
             {testar.isPending && <Loader2 className="h-4 w-4 animate-spin" />}
-            {escolhido
-              ? `Testar em ${escolhido.alias ?? escolhido.rustdesk_id}`
-              : "Escolha um computador"}
+            {!escolhido
+              ? "Escolha um computador"
+              : macSemVersao
+                ? "Esta versão não tem a do Mac"
+                : `Testar em ${escolhido.alias ?? escolhido.rustdesk_id}`}
           </Button>
         </DialogFooter>
       </DialogContent>

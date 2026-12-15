@@ -29,6 +29,14 @@ export type Novidade = {
 
 export const NOVIDADES: Novidade[] = [
   {
+    data: "2026-12-15",
+    tipo: "melhoria",
+    titulo: "Atualizações: Windows e Mac",
+    descricao:
+      'Na tela Atualizações, cada versão diz se é "Windows e Mac" ou "só Windows", e a confirmação de liberar avisa se os Macs recebem. Liberar uma versão com Mac atualiza os dois de uma vez; sem ela, os Macs ficam onde estão. Em Testar em um computador, os Macs aparecem marcados e só aceitam versão que tenha a do Mac.',
+    para: "plataforma",
+  },
+  {
     data: "2026-12-08",
     tipo: "novo",
     titulo: "Métricas de atendimento no DoctorSaaS",
